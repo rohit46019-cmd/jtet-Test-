@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { QuizConfig, QuizMode } from '../types';
 import { 
-  Sparkles, CheckSquare, Clock, Award, AlertTriangle, Play, X, Zap, Shuffle 
+  Sparkles, CheckSquare, Clock, Award, AlertTriangle, Play, X, Zap, Shuffle, Languages 
 } from 'lucide-react';
 
 interface QuizConfigModalProps {
@@ -22,7 +23,8 @@ export const QuizConfigModal: React.FC<QuizConfigModalProps> = ({
     negativeMarks: 0.25,
     timePerQuestion: 0,
     testDurationMinutes: 0,
-    shuffleQuestions: false
+    shuffleQuestions: false,
+    defaultLanguage: 'hi'
   },
   onStart,
   onClose,
@@ -34,6 +36,7 @@ export const QuizConfigModal: React.FC<QuizConfigModalProps> = ({
   const [testDurationMinutes, setTestDurationMinutes] = useState<number>(initialConfig.testDurationMinutes ?? 0);
   const [timePerQuestion, setTimePerQuestion] = useState<number>(initialConfig.timePerQuestion ?? 0);
   const [shuffleQuestions, setShuffleQuestions] = useState<boolean>(initialConfig.shuffleQuestions ?? false);
+  const [defaultLanguage, setDefaultLanguage] = useState<'hi' | 'en' | 'both'>(initialConfig.defaultLanguage || 'hi');
 
   const handleStartQuiz = () => {
     onStart({
@@ -42,12 +45,13 @@ export const QuizConfigModal: React.FC<QuizConfigModalProps> = ({
       negativeMarks,
       timePerQuestion,
       testDurationMinutes,
-      shuffleQuestions
+      shuffleQuestions,
+      defaultLanguage
     });
   };
 
-  return (
-    <div className="fixed inset-0 z-[250] bg-slate-950/70 backdrop-blur-md flex items-center justify-center sm:p-4 animate-in fade-in duration-300">
+  const content = (
+    <div className="fixed inset-0 z-[9999] bg-slate-950/75 backdrop-blur-md flex items-center justify-center sm:p-4 animate-in fade-in duration-300">
       <div className={`w-full h-full sm:h-auto sm:max-w-lg rounded-none sm:rounded-[2.5rem] p-5 sm:p-8 shadow-2xl border relative animate-in zoom-in-95 duration-300 overflow-hidden flex flex-col justify-between ${
         isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-900'
       }`}>
@@ -221,7 +225,52 @@ export const QuizConfigModal: React.FC<QuizConfigModalProps> = ({
               </div>
             </div>
 
-            {/* 4. SHUFFLE QUESTIONS TOGGLE */}
+            {/* 4. LANGUAGE PREFERENCE SELECTION */}
+            <div className="pt-1">
+              <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2 flex items-center gap-1.5">
+                <Languages size={12} className="text-indigo-500" /> Initial Test Language Preference:
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDefaultLanguage('hi')}
+                  className={`p-2.5 rounded-xl border text-center transition-all ${
+                    defaultLanguage === 'hi'
+                      ? 'bg-indigo-600 border-indigo-600 text-white font-black shadow-sm'
+                      : isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="text-xs font-black">Hindi</div>
+                  <div className="text-[8.5px] opacity-80">हिंदी माध्यम</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDefaultLanguage('en')}
+                  className={`p-2.5 rounded-xl border text-center transition-all ${
+                    defaultLanguage === 'en'
+                      ? 'bg-blue-600 border-blue-600 text-white font-black shadow-sm'
+                      : isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="text-xs font-black">English</div>
+                  <div className="text-[8.5px] opacity-80">English Medium</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDefaultLanguage('both')}
+                  className={`p-2.5 rounded-xl border text-center transition-all ${
+                    defaultLanguage === 'both'
+                      ? 'bg-purple-600 border-purple-600 text-white font-black shadow-sm'
+                      : isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="text-xs font-black">Bilingual</div>
+                  <div className="text-[8.5px] opacity-80">दोनों भाषाएं</div>
+                </button>
+              </div>
+            </div>
+
+            {/* 5. SHUFFLE QUESTIONS TOGGLE */}
             <div className="pt-1">
               <button
                 type="button"
@@ -269,4 +318,6 @@ export const QuizConfigModal: React.FC<QuizConfigModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };

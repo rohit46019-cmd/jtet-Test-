@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { SavedQuizSession } from '../types';
 import { Play, RotateCcw, Timer, CheckSquare, Sparkles, X, AlertCircle } from 'lucide-react';
 
@@ -27,8 +28,8 @@ export const ResumeOrRestartModal: React.FC<ResumeOrRestartModalProps> = ({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  return (
-    <div className="fixed inset-0 z-[250] bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
+  const content = (
+    <div className="fixed inset-0 z-[9999] bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
       <div className={`w-full max-w-md rounded-[2.5rem] p-6 sm:p-8 shadow-2xl border relative animate-in zoom-in-95 duration-300 overflow-hidden ${
         isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-900'
       }`}>
@@ -135,4 +136,6 @@ export const ResumeOrRestartModal: React.FC<ResumeOrRestartModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };

@@ -5,6 +5,13 @@ export interface Question {
   options: string[];
   correctAnswerIndex: number;
   explanation: string;
+  // Bilingual support (Hindi & English)
+  questionHindi?: string;
+  optionsHindi?: string[];
+  explanationHindi?: string;
+  questionEnglish?: string;
+  optionsEnglish?: string[];
+  explanationEnglish?: string;
 }
 
 export interface Quiz {
@@ -15,10 +22,12 @@ export interface Quiz {
   thumbnailUrl?: string;
   questions: Question[];
   createdAt: number;
+  isAiGenerated?: boolean;
   isInfinite?: boolean;
   originalPrompt?: string;
   language?: string;
   difficulty?: 'easy' | 'medium' | 'hard';
+  order?: number;
 }
 
 export function formatDuration(totalSeconds?: number): string {
@@ -75,6 +84,7 @@ export interface QuizConfig {
   timePerQuestion: number; // seconds, 0 = no limit
   testDurationMinutes: number; // minutes, 0 = no limit
   shuffleQuestions?: boolean;
+  defaultLanguage?: 'en' | 'hi' | 'both';
 }
 
 export interface SavedQuizSession {

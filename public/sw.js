@@ -1,15 +1,13 @@
-// QuizFlash Service Worker v3.0 - High Performance & Offline Resilience
-const CACHE_NAME = 'quizflash-v3.1';
+// QuizFlash Service Worker v3.3 - High Performance & Offline Resilience
+const CACHE_NAME = 'quizflash-v3.3-assets';
 
-// Essential offline fallback assets
+// Essential offline fallback assets (images, manifests, icons only)
 const PRECACHE_ASSETS = [
-  '/',
   '/manifest.json',
   '/icon.jpg'
 ];
 
 self.addEventListener('install', (event) => {
-  // Activate immediately without waiting
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
@@ -36,26 +34,31 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Only handle GET requests and http/https schemes
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  
   if (!url.protocol.startsWith('http')) return;
 
-  // Never cache API routes or dynamic server calls
-  if (url.pathname.startsWith('/api/')) {
-    return;
+  // NEVER cache API routes, JS/TS source scripts, Vite dev bundles, or dynamic modules
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.includes('/node_modules/') ||
+    url.pathname.includes('/.vite/') ||
+    url.pathname.endsWith('.tsx') ||
+    url.pathname.endsWith('.ts') ||
+    url.pathname.endsWith('.jsx') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.mjs') ||
+    url.search.includes('v=') ||
+    url.search.includes('t=')
+  ) {
+    return; // Let network handle code files directly
   }
 
   // Network First for HTML navigation to prevent stale bundle mismatch
-  if (event.request.mode === 'navigate') {
+  if (event.request.mode === 'navigate' || url.pathname === '/') {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          if (response && response.status === 200) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
           return response;
         })
         .catch(() => {
@@ -67,35 +70,35 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache first with network fallback for static assets (images, icons, fonts)
-  event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) {
-        // Return cached and update in background
-        fetch(event.request)
-          .then((networkRes) => {
-            if (networkRes && networkRes.status === 200) {
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkRes));
+  // Cache first ONLY for static media/assets (images, icons, fonts, manifest)
+  if (
+    url.pathname.endsWith('.jpg') ||
+    url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.svg') ||
+    url.pathname.endsWith('.webp') ||
+    url.pathname.endsWith('.woff2') ||
+    url.pathname === '/manifest.json'
+  ) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) {
+          return cached;
+        }
+        return fetch(event.request)
+          .then((response) => {
+            if (!response || response.status !== 200) {
+              return response;
             }
-          })
-          .catch(() => {});
-        return cached;
-      }
-
-      return fetch(event.request)
-        .then((response) => {
-          if (!response || response.status !== 200 || response.type !== 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(event.request, copy).catch(() => {});
+            });
             return response;
-          }
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, copy).catch(() => {});
+          })
+          .catch(() => {
+            return caches.match(event.request);
           });
-          return response;
-        })
-        .catch(() => {
-          return caches.match(event.request);
-        });
-    })
-  );
+      })
+    );
+  }
 });

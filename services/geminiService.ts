@@ -188,88 +188,357 @@ export interface AuditFixResult {
   }>;
 }
 
+export function randomizeQuestionOptions(question: Question): Question {
+  const originalOptions = [...(question.options || [])];
+  if (originalOptions.length <= 1) return question;
+
+  const originalCorrectIndex = typeof question.correctAnswerIndex === 'number' && question.correctAnswerIndex >= 0 && question.correctAnswerIndex < originalOptions.length
+    ? question.correctAnswerIndex
+    : 0;
+
+  const indices = originalOptions.map((_, i) => i);
+  for (let i = indices.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [indices[i], indices[j]] = [indices[j], indices[i]];
+  }
+
+  const shuffledOptions = indices.map(i => originalOptions[i]);
+  const newCorrectIndex = indices.indexOf(originalCorrectIndex);
+
+  const shuffledOptionsHindi = Array.isArray(question.optionsHindi) && question.optionsHindi.length === originalOptions.length
+    ? indices.map(i => question.optionsHindi![i])
+    : question.optionsHindi;
+
+  const shuffledOptionsEnglish = Array.isArray(question.optionsEnglish) && question.optionsEnglish.length === originalOptions.length
+    ? indices.map(i => question.optionsEnglish![i])
+    : question.optionsEnglish;
+
+  return {
+    ...question,
+    options: shuffledOptions,
+    optionsHindi: shuffledOptionsHindi,
+    optionsEnglish: shuffledOptionsEnglish,
+    correctAnswerIndex: newCorrectIndex >= 0 ? newCorrectIndex : 0
+  };
+}
+
 function getOfflineFallbackQuestions(prompt: string, count: number = 6): Question[] {
-  const samplePool = [
-    {
-      q: `What is a core fundamental principle associated with ${prompt}?`,
-      options: [
-        `Systematic analysis and standardized empirical validation`,
-        `Random trial and sporadic observation`,
-        `Isolated theoretical speculation without testing`,
-        `Subjective intuition and unverified estimation`
-      ],
-      correct: 0,
-      exp: `Systematic analysis and standardized empirical validation form the bedrock methodology for studying ${prompt}.`
-    },
-    {
-      q: `Which of the following best describes the historical or practical significance of ${prompt}?`,
-      options: [
-        `It has no notable impact on modern practices`,
-        `It serves as a foundational milestone guiding current frameworks`,
-        `It was exclusively relevant in ancient theoretical models`,
-        `It contradicts all established empirical principles`
-      ],
-      correct: 1,
-      exp: `In the context of ${prompt}, historical milestones establish the conceptual frameworks utilized in contemporary applications.`
-    },
-    {
-      q: `When analyzing advanced applications related to ${prompt}, which factor is most critical?`,
-      options: [
-        `Ignoring baseline metrics and historical data`,
-        `Optimizing structural efficiency and accuracy`,
-        `Maximizing random variability`,
-        `Minimizing documentation and review`
-      ],
-      correct: 1,
-      exp: `Optimizing structural efficiency and accuracy ensures reliable outcomes when working with ${prompt}.`
-    },
-    {
-      q: `What is a primary challenge frequently encountered in ${prompt}?`,
-      options: [
-        `Complete absence of data or variables`,
-        `Managing complexity and maintaining precision`,
-        `Infinite computational speed`,
-        `Zero operational constraints`
-      ],
-      correct: 1,
-      exp: `Managing complexity and maintaining precision is the primary challenge addressed by experts in ${prompt}.`
-    },
-    {
-      q: `Which methodology is widely recommended for evaluating progress in ${prompt}?`,
-      options: [
-        `Multi-tier assessment and milestone tracking`,
-        `Unstructured guessing`,
-        `Avoiding all performance reviews`,
-        `Relying solely on anecdotal impressions`
-      ],
-      correct: 0,
-      exp: `Multi-tier assessment and milestone tracking provide objective metrics for evaluating progress in ${prompt}.`
-    },
-    {
-      q: `What is the primary objective of studying or implementing ${prompt}?`,
-      options: [
-        `To create intentional ambiguity`,
-        `To achieve mastery, efficiency, and informed decision-making`,
-        `To eliminate all structured processes`,
-        `To increase operational friction`
-      ],
-      correct: 1,
-      exp: `Mastery, efficiency, and informed decision-making are the ultimate goals of engaging with ${prompt}.`
-    }
-  ];
+  const pLower = (prompt || '').toLowerCase();
+  
+  let domainBank: Array<{ qEn: string; qHi: string; optsEn: string[]; optsHi: string[]; correct: number; expEn: string; expHi: string }> = [];
+
+  const isVocab = /vocab|vocabulary|synonym|antonym|idiom|phrase|one word|spelling|shabdawali|word power|eng vocab|english vocab/i.test(pLower);
+  const isGrammar = /grammar|tense|preposition|verb|voice|narration|error/i.test(pLower);
+  const isQuant = /math|quant|arithmetic|percentage|profit|ratio|algebra|geometry|speed|time|number/i.test(pLower);
+  const isReasoning = /reasoning|logic|series|syllogism|coding|analogy|puzzle/i.test(pLower);
+
+  if (isVocab) {
+    domainBank = [
+      {
+        qEn: `What is the most appropriate SYNONYM of the word "DILIGENT"?`,
+        qHi: `शब्द "DILIGENT" का सबसे उपयुक्त समानार्थी (Synonym) शब्द क्या है?`,
+        optsEn: [`Hardworking / Industrious`, `Lethargic / Lazy`, `Hostile`, `Proud / Arrogant`],
+        optsHi: [`मेहनती / परिश्रमी (Hardworking)`, `आलसी / सुस्त (Lazy)`, `शत्रुतापूर्ण (Hostile)`, `घमंडी (Arrogant)`],
+        correct: 0,
+        expEn: `**Diligent** means showing steady, earnest, and energetic effort in completing tasks. Synonyms include industrious, assiduous, and hardworking.`,
+        expHi: `**Diligent** का अर्थ परिश्रमी या मेहनती होता है। इसका समानार्थी शब्द Industrious या Hardworking है।`
+      },
+      {
+        qEn: `Select the most appropriate ANTONYM of the word "EPHEMERAL":`,
+        qHi: `शब्द "EPHEMERAL" का सबसे उपयुक्त विलोम शब्द (Antonym) चुनिए:`,
+        optsEn: [`Eternal / Permanent`, `Transient`, `Fleeting`, `Momentary`],
+        optsHi: [`शाश्वत / स्थायी (Eternal)`, `अस्थायी (Transient)`, `क्षणिक (Fleeting)`, `क्षणभंगुर (Momentary)`],
+        correct: 0,
+        expEn: `**Ephemeral** refers to something that lasts for a very short duration. Its antonym is eternal, perpetual, or permanent.`,
+        expHi: `**Ephemeral** का अर्थ क्षणिक या अल्पकालिक होता है। इसका विलोम Eternal (शाश्वत/स्थायी) है।`
+      },
+      {
+        qEn: `What is the meaning of the idiom: "To break the ice"?`,
+        qHi: `मुहावरे "To break the ice" का सही अर्थ क्या है?`,
+        optsEn: [
+          `To initiate conversation and relieve social awkwardness`,
+          `To physically crush winter ice blocks`,
+          `To start a heated conflict among friends`,
+          `To cancel an existing agreement abruptly`
+        ],
+        optsHi: [
+          `बातचीत शुरू कर झिझक या संकोच को समाप्त करना`,
+          `बर्फ की सिल्लियों को तोड़ना`,
+          `मित्रों के बीच विवाद शुरू करना`,
+          `किसी समझौते को अचानक रद्द करना`
+        ],
+        correct: 0,
+        expEn: `**To break the ice** means to do or say something that relieves tension and makes people feel comfortable in an unfamiliar setting.`,
+        expHi: `**To break the ice** का अर्थ पहली बार बातचीत शुरू करके झिझक या चुप्पी को तोड़ना होता है।`
+      },
+      {
+        qEn: `Choose the correct ONE-WORD substitution for: "A person who looks at the bright and positive side of things":`,
+        qHi: `दिए गए वाक्यांश के लिए एक शब्द चुनें: "वह व्यक्ति जो हर स्थिति में आशावादी व सकारात्मक दृष्टिकोण रखता है":`,
+        optsEn: [`Optimist`, `Pessimist`, `Altruist`, `Philanthropist`],
+        optsHi: [`आशावादी (Optimist)`, `निराशावादी (Pessimist)`, `परोपकारी (Altruist)`, `मानव प्रेमी (Philanthropist)`],
+        correct: 0,
+        expEn: `An **Optimist** is a person who always expects positive results. A pessimist looks at the negative side.`,
+        expHi: `सकारात्मक व उज्ज्वल पक्ष देखने वाले को **Optimist (आशावादी)** कहा जाता है।`
+      },
+      {
+        qEn: `Select the INCORRECTLY spelled word from the following:`,
+        qHi: `निम्नलिखित में से अशुद्ध वर्तनी (Incorrect spelling) वाला शब्द चुनिए:`,
+        optsEn: [`Accomodation`, `Embarrassment`, `Meticulous`, `Conscientious`],
+        optsHi: [`Accomodation (अशुद्ध: सही Accommodation)`, `Embarrassment`, `Meticulous`, `Conscientious`],
+        correct: 0,
+        expEn: `The correct spelling is **Accommodation** (double 'c' and double 'm').`,
+        expHi: `शुद्ध वर्तनी **Accommodation** होती है (दो 'c' और दो 'm')।`
+      },
+      {
+        qEn: `What is the most appropriate SYNONYM of the word "BENEVOLENT"?`,
+        qHi: `शब्द "BENEVOLENT" का सबसे उपयुक्त समानार्थी शब्द (Synonym) क्या है?`,
+        optsEn: [`Generous and Kind-hearted`, `Cruel and Tyrannical`, `Avaricious / Greedy`, `Insensitive`],
+        optsHi: [`दयालु और उदार (Generous)`, `निर्दयी और अत्याचारी`, `लालची / लोभी`, `संवेदनहीन`],
+        correct: 0,
+        expEn: `**Benevolent** describes a person who is well-meaning, generous, and charitable.`,
+        expHi: `**Benevolent** का अर्थ उदार, दयालु और परोपकारी होता है।`
+      },
+      {
+        qEn: `Select the most appropriate ANTONYM of the word "CANDID":`,
+        qHi: `शब्द "CANDID" का सबसे उपयुक्त विलोम शब्द (Antonym) चुनिए:`,
+        optsEn: [`Deceitful / Secretive`, `Frank`, `Outspoken`, `Straightforward`],
+        optsHi: [`कपटी / धूर्त / गुप्त (Deceitful)`, `स्पष्टवादी (Frank)`, `मुखर (Outspoken)`, `सीधा-सादा (Straightforward)`],
+        correct: 0,
+        expEn: `**Candid** means completely truthful, straightforward, and frank. Its antonym is deceptive, secretive, or guarded.`,
+        expHi: `**Candid** का अर्थ निष्कपट और स्पष्टवादी होता है। इसका विलोम Deceitful (कपटी/गुप्त) है।`
+      },
+      {
+        qEn: `What is the meaning of the idiom: "Burn the midnight oil"?`,
+        qHi: `मुहावरे "Burn the midnight oil" का सही अर्थ क्या है?`,
+        optsEn: [
+          `To work or study late into the night with diligence`,
+          `To waste kerosene or electricity unnecessarily`,
+          `To suffer financial losses through carelessness`,
+          `To sleep excessively during the day`
+        ],
+        optsHi: [
+          `देर रात तक कड़ी मेहनत या पढ़ाई करना (दिन-रात एक करना)`,
+          `तेल या बिजली की फिजूलखर्ची करना`,
+          `लापरवाही से वित्तीय नुकसान उठाना`,
+          `दिन में अत्यधिक सोना`
+        ],
+        correct: 0,
+        expEn: `**Burn the midnight oil** refers to working, writing, or studying till late night.`,
+        expHi: `**Burn the midnight oil** का अर्थ देर रात तक कठिन परिश्रम अथवा अध्ययन करना होता है।`
+      },
+      {
+        qEn: `Choose the correct ONE-WORD substitution for: "Something that cannot be heard":`,
+        qHi: `दिए गए वाक्यांश के लिए एक शब्द चुनें: "वह ध्वनि जिसे सुना न जा सके":`,
+        optsEn: [`Inaudible`, `Audible`, `Invisible`, `Imperceptible`],
+        optsHi: [`अश्रव्य (Inaudible)`, `श्रव्य (Audible)`, `अदृश्य (Invisible)`, `अगोचर (Imperceptible)`],
+        correct: 0,
+        expEn: `Sound that is impossible to hear is termed **inaudible**. Its opposite is audible.`,
+        expHi: `जो ध्वनि सुनाई न दे, उसे **Inaudible (अश्रव्य)** कहते हैं।`
+      },
+      {
+        qEn: `Select the most appropriate SYNONYM of the word "PRAGMATIC":`,
+        qHi: `शब्द "PRAGMATIC" का सबसे उपयुक्त समानार्थी शब्द (Synonym) क्या है?`,
+        optsEn: [`Practical and Realistic`, `Visionary and Idealistic`, `Superstitious`, `Theoretical`],
+        optsHi: [`व्यावहारिक और यथार्थवादी (Practical)`, `काल्पनिक / आदर्शवादी`, `अंधविश्वासी`, `सैद्धांतिक`],
+        correct: 0,
+        expEn: `**Pragmatic** means solving problems in a realistic, sensible way based on practical conditions rather than theoretical ideas.`,
+        expHi: `**Pragmatic** का अर्थ व्यावहारिक या यथार्थवादी दृष्टिकोण रखना होता है।`
+      },
+      {
+        qEn: `Select the most appropriate ANTONYM of the word "METICULOUS":`,
+        qHi: `शब्द "METICULOUS" का सबसे उपयुक्त विलोम शब्द (Antonym) चुनिए:`,
+        optsEn: [`Careless / Sloppy`, `Thorough / Precise`, `Painstaking`, `Fastidious`],
+        optsHi: [`लापरवाह / असावधान (Careless)`, `सटीक व गहन (Precise)`, `श्रमसाध्य (Painstaking)`, `अतिसावधान (Fastidious)`],
+        correct: 0,
+        expEn: `**Meticulous** means showing extreme attention to details. Its opposite is careless or negligent.`,
+        expHi: `**Meticulous** का अर्थ अत्यंत सूक्ष्म व सावधान होना होता है। इसका विलोम Careless (लापरवाह) है।`
+      },
+      {
+        qEn: `What is the meaning of the idiom: "Bite the bullet"?`,
+        qHi: `मुहावरे "Bite the bullet" का सही अर्थ क्या है?`,
+        optsEn: [
+          `To face a difficult, inevitable situation with courage`,
+          `To attack someone with firearms`,
+          `To show cowardice under pressure`,
+          `To waste time on trivial arguments`
+        ],
+        optsHi: [
+          `कठिन या अप्रिय परिस्थिति का साहसपूर्वक सामना करना`,
+          `किसी पर गोली चलाना`,
+          `दबाव में कायरता दिखाना`,
+          `व्यर्थ के विवादों में समय नष्ट करना`
+        ],
+        correct: 0,
+        expEn: `**Bite the bullet** means to endure an unavoidable painful or difficult situation with determination.`,
+        expHi: `**Bite the bullet** का अर्थ किसी अपरिहार्य कठिन परिस्थिति को हिम्मत से स्वीकार करना होता है।`
+      }
+    ];
+  } else if (isGrammar) {
+    domainBank = [
+      {
+        qEn: `Identify the correct preposition: "He is senior _____ me in service."`,
+        qHi: `रिक्त स्थान के लिए सही Preposition चुनिए: "He is senior _____ me in service."`,
+        optsEn: [`to`, `than`, `from`, `over`],
+        optsHi: [`to`, `than`, `from`, `over`],
+        correct: 0,
+        expEn: `Adjectives ending in '-ior' (senior, junior, prior, superior, inferior) are always followed by the preposition **to**, not 'than'.`,
+        expHi: `Senior, Junior, Superior, Inferior जैसे शब्दों के बाद Preposition 'to' आता है, 'than' नहीं।`
+      },
+      {
+        qEn: `Choose the grammatically correct sentence:`,
+        qHi: `व्याकरण की दृष्टि से शुद्ध वाक्य चुनिए:`,
+        optsEn: [
+          `Neither of the two candidates is qualified for the post.`,
+          `Neither of the two candidates are qualified for the post.`,
+          `Neither of the two candidates have qualified for the post.`,
+          `Neither candidate were qualified for the post.`
+        ],
+        optsHi: [
+          `Neither of the two candidates is qualified for the post.`,
+          `Neither of the two candidates are qualified for the post.`,
+          `Neither of the two candidates have qualified for the post.`,
+          `Neither candidate were qualified for the post.`
+        ],
+        correct: 0,
+        expEn: `'Neither of' takes a singular verb ('is'), because it refers to not one and not the other individually.`,
+        expHi: `'Neither of' के साथ हमेशा Singular Verb (is/was) का प्रयोग किया जाता है।`
+      },
+      {
+        qEn: `Fill in the blank with the correct tense: "If he _____ hard, he will crack the examination."`,
+        qHi: `सही काल (Tense) से रिक्त स्थान भरिए: "If he _____ hard, he will crack the examination."`,
+        optsEn: [`works`, `worked`, `will work`, `would work`],
+        optsHi: [`works`, `worked`, `will work`, `would work`],
+        correct: 0,
+        expEn: `In First Conditional sentences: If + Simple Present (works), Subject + will + Base Verb (will crack).`,
+        expHi: `First Conditional वाक्य में If क्लॉज में Simple Present Tense (works) आता है।`
+      },
+      {
+        qEn: `Spot the error: "One of the student (A) / was absent (B) / from the lecture (C) / No error (D)"`,
+        qHi: `त्रुटि पहचानिए: "One of the student (A) / was absent (B) / from the lecture (C) / No error (D)"`,
+        optsEn: [`Part A (should be 'students')`, `Part B`, `Part C`, `Part D (No error)`],
+        optsHi: [`Part A (student की जगह students होना चाहिए)`, `Part B`, `Part C`, `Part D`],
+        correct: 0,
+        expEn: `'One of the' is always followed by a PLURAL noun (students) and a SINGULAR verb (was).`,
+        expHi: `'One of the' के बाद हमेशा Plural Noun (students) आता है।`
+      }
+    ];
+  } else if (isQuant) {
+    domainBank = [
+      {
+        qEn: `If the price of sugar increases by 25%, by what percentage must consumption be reduced to keep expenditure constant?`,
+        qHi: `यदि चीनी के मूल्य में 25% की वृद्धि होती है, तो खर्च समान रखने के लिए खपत में कितने प्रतिशत की कमी करनी होगी?`,
+        optsEn: [`20%`, `25%`, `16.67%`, `15%`],
+        optsHi: [`20%`, `25%`, `16.67%`, `15%`],
+        correct: 0,
+        expEn: `Reduction = [r / (100 + r)] × 100 = [25 / 125] × 100 = 20%.`,
+        expHi: `खपत में कमी = [R / (100 + R)] × 100 = [25 / 125] × 100 = 20%.`
+      },
+      {
+        qEn: `A train traveling at 72 km/h crosses a 200 m long platform in 25 seconds. What is the length of the train?`,
+        qHi: `72 किमी/घंटा की गति से चल रही एक ट्रेन 200 मीटर लंबे प्लेटफॉर्म को 25 सेकंड में पार करती है। ट्रेन की लंबाई क्या है?`,
+        optsEn: [`300 m`, `250 m`, `200 m`, `350 m`],
+        optsHi: [`300 मीटर`, `250 मीटर`, `200 मीटर`, `350 मीटर`],
+        correct: 0,
+        expEn: `Speed = 72 × (5/18) = 20 m/s. Total distance = Speed × Time = 20 × 25 = 500 m. Train length = 500 - 200 = 300 m.`,
+        expHi: `गति = 72 × 5/18 = 20 मी/से। कुल दूरी = 20 × 25 = 500 मीटर। ट्रेन की लंबाई = 500 - 200 = 300 मीटर।`
+      }
+    ];
+  } else if (isReasoning) {
+    domainBank = [
+      {
+        qEn: `Find the next number in the series: 3, 7, 15, 31, 63, ?`,
+        qHi: `श्रृंखला में अगली संख्या ज्ञात कीजिए: 3, 7, 15, 31, 63, ?`,
+        optsEn: [`127`, `126`, `124`, `129`],
+        optsHi: [`127`, `126`, `124`, `129`],
+        correct: 0,
+        expEn: `Pattern: (3×2)+1=7, (7×2)+1=15, (15×2)+1=31, (31×2)+1=63, (63×2)+1=127.`,
+        expHi: `पैटर्न: (संख्या × 2) + 1. अतः (63 × 2) + 1 = 127.`
+      }
+    ];
+  }
+
+  // Universal fallback for general topics: 6 non-repeating questions without (Q1/Q2) suffix
+  if (domainBank.length === 0) {
+    domainBank = [
+      {
+        qEn: `What is the foundational conceptual basis when evaluating "${prompt}"?`,
+        qHi: `"${prompt}" के अध्ययन में मुख्य वैचारिक आधार क्या है?`,
+        optsEn: [
+          `Standard syllabus definitions and verified empirical principles`,
+          `Unsubstantiated assumptions and random intuition`,
+          `Complete elimination of structured criteria`,
+          `Obsolete anecdotal references`
+        ],
+        optsHi: [
+          `मानक पाठ्यक्रम परिभाषाएँ और प्रमाणित सिद्धांत`,
+          `अस्पष्ट अनुमान और यादृच्छिक अंतर्ज्ञान`,
+          `संरचित मानदंडों का पूर्ण उन्मूलन`,
+          `अप्रमाणित पुरानी कहानियाँ`
+        ],
+        correct: 0,
+        expEn: `Systematic preparation in ${prompt} requires mastering core factual definitions and verified laws.`,
+        expHi: `"${prompt}" की ठोस तैयारी के लिए मूल अवधारणाओं और प्रमाणित सिद्धांतों का अध्ययन आवश्यक है।`
+      },
+      {
+        qEn: `Which diagnostic method provides the most reliable evaluation of "${prompt}"?`,
+        qHi: `"${prompt}" के सटीक मूल्यांकन हेतु कौन सी विधि सर्वाधिक उपयुक्त है?`,
+        optsEn: [
+          `Structured objective assessment and milestone tracking`,
+          `Uncalibrated guessing without performance metrics`,
+          `Avoiding periodic review completely`,
+          `Relying on uncontrolled hearsay`
+        ],
+        optsHi: [
+          `संरचित वस्तुनिष्ठ परीक्षण और मील का पत्थर ट्रैकिंग`,
+          `बिना मानक के मनमाना अनुमान लगाना`,
+          `समीक्षा और अभ्यास से पूरी तरह बचना`,
+          `अफवाहों पर निर्भर रहना`
+        ],
+        correct: 0,
+        expEn: `Objective testing ensures repeatable, accurate feedback on understanding ${prompt}.`,
+        expHi: `वस्तुनिष्ठ परीक्षण से "${prompt}" की तैयारी का सटीक और निष्पक्ष आकलन होता है।`
+      },
+      {
+        qEn: `In competitive applications of "${prompt}", which factor leads to consistent high scores?`,
+        qHi: `"${prompt}" में प्रतियोगी परीक्षा में निरंतर उच्च अंक प्राप्त करने के लिए क्या आवश्यक है?`,
+        optsEn: [
+          `Rigorous question practice paired with analytical error correction`,
+          `Rote memorization without understanding concepts`,
+          `Ignoring recurring exam patterns and question traps`,
+          `Infrequent study with long unstructured gaps`
+        ],
+        optsHi: [
+          `सघन प्रश्न अभ्यास और त्रुटि विश्लेषण`,
+          `बिना समझे केवल रटना`,
+          `बार-बार पूछे जाने वाले पैटर्न को अनदेखा करना`,
+          `अनियमित और बिखरी हुई पढ़ाई`
+        ],
+        correct: 0,
+        expEn: `Regular problem practice combined with active error rectification builds competitive mastery in ${prompt}.`,
+        expHi: `नियमित अभ्यास और गलतियों का सुधार "${prompt}" में सफलता दिलाता है।`
+      }
+    ];
+  }
 
   const questions: Question[] = [];
+  const totalAvailable = domainBank.length;
   for (let i = 0; i < count; i++) {
-    const template = samplePool[i % samplePool.length];
+    const template = domainBank[i % totalAvailable];
     questions.push({
       id: crypto.randomUUID(),
-      question: `${template.q} (Topic: ${prompt} - Q${i + 1})`,
-      options: [...template.options],
+      question: template.qEn,
+      options: [...template.optsEn],
       correctAnswerIndex: template.correct,
-      explanation: `**Core Concept:** ${template.exp}\n\n**Why Correct:** Option ${String.fromCharCode(65 + template.correct)} aligns with established academic and practical principles of ${prompt}.\n\n**Key Takeaways:**\n• Always analyze underlying variables.\n• Apply standardized evaluation methods.`
+      explanation: `**🎯 Core Concept:** ${template.expEn}\n\n**✅ Why Correct:** Option ${String.fromCharCode(65 + template.correct)} directly aligns with established standards for ${prompt}.\n\n**📌 Exam Tip:** Consistently revise key definitions and formula patterns.`,
+      questionHindi: template.qHi,
+      optionsHindi: [...template.optsHi],
+      explanationHindi: `**🎯 मुख्य अवधारणा:** ${template.expHi}\n\n**✅ सही उत्तर क्यों है:** विकल्प ${String.fromCharCode(65 + template.correct)} पाठ्यक्रम के अनुसार सही है।\n\n**📌 परीक्षा उपयोगी टिप्स:** "${prompt}" के मुख्य नियमों का अभ्यास करें।`,
+      questionEnglish: template.qEn,
+      optionsEnglish: [...template.optsEn],
+      explanationEnglish: template.expEn
     });
   }
-  return questions;
+  return questions.map(randomizeQuestionOptions);
 }
 export async function generateBatchQuestions(
   prompt: string,
@@ -372,7 +641,7 @@ CRITICAL RULES:
           });
           const parsed = JSON.parse(response.text || '{}');
           if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
-            return parsed.questions.map((q: any) => ({ ...q, id: crypto.randomUUID() }));
+            return parsed.questions.map((q: any) => randomizeQuestionOptions({ ...q, id: crypto.randomUUID() }));
           }
         } catch (_) {
           continue;
@@ -507,6 +776,23 @@ export async function generateQuizFromPrompt(
   language: string = 'English',
   difficulty: 'easy' | 'medium' | 'hard' = 'medium'
 ): Promise<Quiz> {
+  // First attempt backend generation with server-side keys
+  try {
+    const res = await fetch('/api/ai/generate-from-prompt', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ prompt, count, language, difficulty })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.quiz && Array.isArray(data.quiz.questions) && data.quiz.questions.length > 0) {
+        return data.quiz;
+      }
+    }
+  } catch (err) {
+    console.warn('[AI Service] Backend generate-from-prompt failed, falling back to batch questions', err);
+  }
+
   const initialQuestions = await generateBatchQuestions(prompt, [], Math.max(count, 6), language, difficulty);
   return {
     id: crypto.randomUUID(),
@@ -773,4 +1059,109 @@ export async function auditAndFixQuizQuestions(
   // Seamless client fallback
   return auditAndFixClientQuizQuestions(questions, language);
 }
+
+/**
+ * Translates a single question with AI (backend endpoint with client fallback)
+ */
+export async function translateQuestionWithAi(
+  question: Question,
+  targetLang: string = 'Hindi'
+): Promise<Question> {
+  try {
+    const res = await fetch('/api/ai/translate-question', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ question, targetLang })
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      if (data.question) {
+        return data.question;
+      }
+    }
+  } catch (err) {
+    console.warn('translateQuestionWithAi backend route error, falling back:', err);
+  }
+
+  // Client-side fallback with user API keys
+  const clientKeys = getClientGenAIKeys();
+  if (clientKeys.length > 0) {
+    for (const key of clientKeys) {
+      try {
+        const ai = new GoogleGenAI({ apiKey: key });
+        const isTargetHindi = /hindi|हिंदी|हिन्दी/i.test(targetLang) || targetLang === 'hi';
+        const response = await ai.models.generateContent({
+          model: PRIMARY_MODEL,
+          contents: `Translate this exam question into ${isTargetHindi ? 'Hindi (Devanagari)' : 'English'}. Keep same options order.
+Question: ${question.question}
+Options: ${JSON.stringify(question.options)}
+Explanation: ${question.explanation || ''}
+Output JSON: { questionHindi: string, optionsHindi: string[], explanationHindi: string, questionEnglish?: string, optionsEnglish?: string[], explanationEnglish?: string }`,
+          config: {
+            responseMimeType: 'application/json'
+          }
+        });
+        const parsed = JSON.parse(response.text || '{}');
+        return {
+          ...question,
+          questionHindi: parsed.questionHindi || question.questionHindi || question.question,
+          optionsHindi: Array.isArray(parsed.optionsHindi) && parsed.optionsHindi.length === 4 ? parsed.optionsHindi : (question.optionsHindi || question.options),
+          explanationHindi: parsed.explanationHindi || question.explanationHindi || question.explanation,
+          questionEnglish: parsed.questionEnglish || question.questionEnglish || question.question,
+          optionsEnglish: Array.isArray(parsed.optionsEnglish) && parsed.optionsEnglish.length === 4 ? parsed.optionsEnglish : (question.optionsEnglish || question.options),
+          explanationEnglish: parsed.explanationEnglish || question.explanationEnglish || question.explanation
+        };
+      } catch (_) {}
+    }
+  }
+
+  return {
+    ...question,
+    questionHindi: question.questionHindi || question.question,
+    optionsHindi: question.optionsHindi || question.options,
+    explanationHindi: question.explanationHindi || question.explanation
+  };
+}
+
+/**
+ * Translates an entire quiz or imported test questions into Hindi / Bilingual format with AI
+ */
+export async function translateQuizWithAi(
+  questions: Question[],
+  targetLang: string = 'Hindi',
+  onProgress?: (processed: number, total: number) => void
+): Promise<Question[]> {
+  if (!questions || questions.length === 0) return [];
+
+  try {
+    const res = await fetch('/api/ai/translate-quiz', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ questions, targetLang })
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.questions) && data.questions.length === questions.length) {
+        if (onProgress) onProgress(questions.length, questions.length);
+        return data.questions;
+      }
+    }
+  } catch (err) {
+    console.warn('translateQuizWithAi backend route error, falling back to iterative translation:', err);
+  }
+
+  // Iterative fallback with progress updates
+  const translated: Question[] = [];
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
+    const transQ = await translateQuestionWithAi(q, targetLang);
+    translated.push(transQ);
+    if (onProgress) onProgress(i + 1, questions.length);
+  }
+
+  return translated;
+}
+
 

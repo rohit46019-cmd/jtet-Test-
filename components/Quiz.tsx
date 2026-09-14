@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
 import { Quiz as QuizType, UserAnswer, BookmarkedQuestion, QuizConfig, Question, formatDuration } from '../types';
 import { quizSessionService } from '../services/quizSessionService';
 import { phoneStorageService } from '../services/phoneStorageService';
-import { auditAndFixQuizQuestions } from '../services/geminiService';
+import { auditAndFixQuizQuestions, translateQuestionWithAi, translateQuizWithAi } from '../services/geminiService';
 import { AiExplainModal } from './AiExplainModal';
 import { 
   CheckCircle2, XCircle, Info, Bookmark, LogOut, Timer, ChevronLeft, 
   ChevronRight, Send, AlertCircle, X, Check, Maximize2, Loader2, Sparkles, MoveHorizontal,
-  Flame, HelpCircle, CheckSquare, Play, Brain, AlertTriangle, ShieldCheck, ArrowRight
+  Flame, HelpCircle, CheckSquare, Play, Brain, AlertTriangle, ShieldCheck, ArrowRight,
+  Star, User as UserIcon, Filter, Clock, RotateCcw, FileText, Flag, Smile, Frown, ArrowLeft,
+  ChevronDown, CheckSquare2, Plus, Minus, Type, Languages, Globe, LayoutGrid
 } from 'lucide-react';
 
 interface QuizProps {
@@ -26,6 +28,7 @@ interface QuizProps {
   initialQuestionIndex?: number;
   initialAnswers?: UserAnswer[];
   initialTimer?: number;
+  userName?: string;
 }
 
 const normalizeExplanationText = (text: string): string => {
@@ -80,7 +83,8 @@ const renderFormattedText = (text: string) => {
 const DecoratedExplanation: React.FC<{ 
   explanation: string; 
   onAskAi?: () => void;
-}> = ({ explanation, onAskAi }) => {
+  fontSize?: number;
+}> = ({ explanation, onAskAi, fontSize = 14 }) => {
   if (!explanation && !onAskAi) return null;
 
   const normalizedText = normalizeExplanationText(explanation || '');
@@ -98,23 +102,28 @@ const DecoratedExplanation: React.FC<{
             <Brain size={16} />
           </div>
           <span className="font-extrabold text-xs uppercase tracking-wider text-slate-900 dark:text-white">
-            Explanation & Concept Insight
+            Explanation & Solution
           </span>
         </div>
         
-        {onAskAi && (
-          <button
-            onClick={onAskAi}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] uppercase tracking-wider shadow-sm active:scale-95 transition-all"
-          >
-            <Sparkles size={11} />
-            <span>Ask AI</span>
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {onAskAi && (
+            <button
+              onClick={onAskAi}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] uppercase tracking-wider shadow-sm active:scale-95 transition-all cursor-pointer"
+            >
+              <Sparkles size={11} />
+              <span>Ask AI</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Content paragraphs - clean, structured, no heavy boxes */}
-      <div className="space-y-2.5 text-slate-700 dark:text-slate-300 text-xs sm:text-sm font-medium leading-relaxed">
+      <div 
+        className="space-y-2.5 text-slate-700 dark:text-slate-300 font-medium leading-relaxed"
+        style={{ fontSize: `${Math.max(10, fontSize - 1)}px` }}
+      >
         {paragraphs.length > 0 ? (
           paragraphs.map((para, idx) => {
             const isBullet = para.startsWith('•') || para.startsWith('-') || para.startsWith('*') || /^\d+[\.\)]\s+/.test(para);
@@ -181,7 +190,8 @@ const Quiz: React.FC<QuizProps> = ({
   timePerQuestion = 0,
   initialQuestionIndex = 0,
   initialAnswers = [],
-  initialTimer = 0
+  initialTimer = 0,
+  userName = 'Rohit'
 }) => {
   const mode = quizConfig?.mode || 'PRACTICE';
   const effectiveTimePerQ = quizConfig?.timePerQuestion || timePerQuestion || 0;
@@ -206,6 +216,229 @@ const Quiz: React.FC<QuizProps> = ({
   const [reportReason, setReportReason] = useState<string>('Wrong Answer Key');
   const [reportToast, setReportToast] = useState<string | null>(null);
 
+  // Desktop specific states matching Testbook interface
+  const [testRating, setTestRating] = useState<number>(0);
+  const [testLanguage, setTestLanguage] = useState<'English' | 'Hindi'>('English');
+  const [isPaletteCollapsed, setIsPaletteCollapsed] = useState<boolean>(false);
+  const [showQuestionPaperModal, setShowQuestionPaperModal] = useState<boolean>(false);
+  const [paletteFilter, setPaletteFilter] = useState<'ALL' | 'CORRECT' | 'INCORRECT' | 'UNATTEMPTED' | 'MARKED'>('ALL');
+  const [markedForReviewIndices, setMarkedForReviewIndices] = useState<Set<number>>(new Set());
+
+
+  // Dynamic font size in pixels with +/- stepper: min 9px, max 32px, default 14px
+  const [quizFontSize, setQuizFontSize] = useState<number>(() => {
+    try {
+      const savedPx = localStorage.getItem('quiz_font_size_px');
+      if (savedPx) {
+        const parsed = parseInt(savedPx, 10);
+        if (!isNaN(parsed) && parsed >= 9 && parsed <= 32) return parsed;
+      }
+      const legacy = localStorage.getItem('quiz_font_size');
+      if (legacy === 'small') return 12;
+      if (legacy === 'large') return 18;
+    } catch {}
+    return 14; // Default clean, compact size
+  });
+
+  const changeFontSize = (delta: number) => {
+    setQuizFontSize(prev => {
+      const next = Math.max(9, Math.min(32, prev + delta));
+      try {
+        localStorage.setItem('quiz_font_size_px', String(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const resetFontSize = () => {
+    setQuizFontSize(14);
+    try {
+      localStorage.setItem('quiz_font_size_px', '14');
+    } catch {}
+  };
+
+  const handleSetFontSize = (size: 'small' | 'normal' | 'large') => {
+    let px = 14;
+    if (size === 'small') px = 12;
+    else if (size === 'normal') px = 14;
+    else if (size === 'large') px = 18;
+    setQuizFontSize(px);
+    try {
+      localStorage.setItem('quiz_font_size_px', String(px));
+    } catch {}
+  };
+
+  // Practice mode answer feedback animation state
+  const [lastAnswerStatus, setLastAnswerStatus] = useState<'correct' | 'incorrect' | null>(null);
+
+  const getQuestionTextClass = () => 'font-serif font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-relaxed';
+  const getOptionTextClass = () => 'font-medium';
+  const getOptionBadgeClass = () => 'w-7 h-7 sm:w-8 sm:h-8 rounded-full text-xs font-bold shrink-0';
+
+  // In-Quiz Realtime Language Selection (Bilingual / English / Hindi)
+  const [quizDisplayLang, setQuizDisplayLang] = useState<'en' | 'hi' | 'both'>(() => {
+    if (quizConfig?.defaultLanguage) return quizConfig.defaultLanguage;
+    try {
+      const saved = localStorage.getItem('quiz_display_lang');
+      if (saved === 'en' || saved === 'hi' || saved === 'both') return saved;
+    } catch {}
+    if (quiz.language === 'Hindi' || /[\u0900-\u097F]/.test(quiz.title || '')) return 'hi';
+    if (quiz.language?.includes('Bilingual') || quiz.language?.includes('Hinglish')) return 'both';
+    return 'both';
+  });
+
+  // AI Translation states for imported and on-the-fly tests
+  const [isTranslatingQuiz, setIsTranslatingQuiz] = useState(false);
+  const [isTranslatingCurrentQuestion, setIsTranslatingCurrentQuestion] = useState(false);
+  const [translateProgress, setTranslateProgress] = useState<{ current: number; total: number } | null>(null);
+
+  const handleTranslateCurrentQuestion = async () => {
+    if (!currentQuestion || isTranslatingCurrentQuestion) return;
+    try {
+      setIsTranslatingCurrentQuestion(true);
+      const translated = await translateQuestionWithAi(currentQuestion, 'Hindi');
+      const updatedQuestions = currentQuiz.questions.map((q, idx) => 
+        idx === currentQuestionIndex ? translated : q
+      );
+      const updatedQuiz = { ...currentQuiz, questions: updatedQuestions };
+      setCurrentQuiz(updatedQuiz);
+      setQuizDisplayLang('both');
+      try {
+        localStorage.setItem('quiz_display_lang', 'both');
+      } catch {}
+      if (onUpdateQuiz) {
+        onUpdateQuiz(updatedQuiz);
+      }
+    } catch (err) {
+      console.error('Failed to translate question:', err);
+    } finally {
+      setIsTranslatingCurrentQuestion(false);
+    }
+  };
+
+  const handleTranslateFullQuiz = async () => {
+    if (isTranslatingQuiz || !currentQuiz.questions.length) return;
+    try {
+      setIsTranslatingQuiz(true);
+      setTranslateProgress({ current: 0, total: currentQuiz.questions.length });
+      const translated = await translateQuizWithAi(
+        currentQuiz.questions, 
+        'Hindi', 
+        (current, total) => {
+          setTranslateProgress({ current, total });
+        }
+      );
+      const updatedQuiz = { 
+        ...currentQuiz, 
+        questions: translated, 
+        language: 'Bilingual (Hindi/English)' 
+      };
+      setCurrentQuiz(updatedQuiz);
+      setQuizDisplayLang('both');
+      try {
+        localStorage.setItem('quiz_display_lang', 'both');
+      } catch {}
+      if (onUpdateQuiz) {
+        onUpdateQuiz(updatedQuiz);
+      }
+    } catch (err) {
+      console.error('Failed to translate quiz:', err);
+    } finally {
+      setIsTranslatingQuiz(false);
+      setTranslateProgress(null);
+    }
+  };
+
+  const handleSetDisplayLang = (lang: 'en' | 'hi' | 'both') => {
+    setQuizDisplayLang(lang);
+    setTestLanguage(lang === 'hi' ? 'Hindi' : 'English');
+    try {
+      localStorage.setItem('quiz_display_lang', lang);
+    } catch {}
+    if ((lang === 'hi' || lang === 'both') && currentQuiz.questions.some(q => !q.questionHindi)) {
+      handleTranslateFullQuiz();
+    }
+  };
+
+  const renderQuestionStatement = (className: string = '', inlineStyle?: React.CSSProperties) => {
+    if (!currentQuestion) return null;
+    const hasHindi = Boolean(currentQuestion.questionHindi);
+    const hasEnglish = Boolean(currentQuestion.questionEnglish);
+
+    if (quizDisplayLang === 'hi') {
+      return (
+        <div className={className} style={inlineStyle}>
+          {highlightQuestionText(currentQuestion.questionHindi || currentQuestion.question)}
+        </div>
+      );
+    }
+    if (quizDisplayLang === 'en') {
+      return (
+        <div className={className} style={inlineStyle}>
+          {highlightQuestionText(currentQuestion.questionEnglish || currentQuestion.question)}
+        </div>
+      );
+    }
+    // 'both' (Bilingual mode)
+    if (hasHindi && hasEnglish && currentQuestion.questionHindi !== currentQuestion.questionEnglish) {
+      return (
+        <div className={`space-y-2 ${className}`} style={inlineStyle}>
+          <div>{highlightQuestionText(currentQuestion.questionEnglish!)}</div>
+          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 font-sans text-[0.96em] text-indigo-950 dark:text-indigo-200">
+            <span className="inline-block px-1.5 py-0.5 mr-2 rounded text-[9px] font-black uppercase tracking-wider bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 align-middle">
+              हिंदी
+            </span>
+            {highlightQuestionText(currentQuestion.questionHindi!)}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className={className} style={inlineStyle}>
+        {highlightQuestionText(currentQuestion.question)}
+      </div>
+    );
+  };
+
+  const renderOptionLabel = (idx: number, rawOption: string) => {
+    if (!currentQuestion) return <span>{rawOption}</span>;
+    const optHi = currentQuestion.optionsHindi?.[idx];
+    const optEn = currentQuestion.optionsEnglish?.[idx];
+
+    if (quizDisplayLang === 'hi') {
+      return <span>{optHi || rawOption}</span>;
+    }
+    if (quizDisplayLang === 'en') {
+      return <span>{optEn || rawOption}</span>;
+    }
+    // 'both'
+    if (optHi && optEn && optHi !== optEn) {
+      return (
+        <div className="flex flex-col text-left py-0.5">
+          <span>{optEn}</span>
+          <span className="text-[11.5px] opacity-90 text-indigo-700 dark:text-indigo-300 font-sans mt-0.5 font-normal">
+            {optHi}
+          </span>
+        </div>
+      );
+    }
+    return <span>{rawOption}</span>;
+  };
+
+  const getActiveExplanation = () => {
+    if (!currentQuestion) return '';
+    if (quizDisplayLang === 'hi') {
+      return currentQuestion.explanationHindi || currentQuestion.explanation;
+    }
+    if (quizDisplayLang === 'en') {
+      return currentQuestion.explanationEnglish || currentQuestion.explanation;
+    }
+    // 'both'
+    if (currentQuestion.explanationHindi && currentQuestion.explanationEnglish && currentQuestion.explanationHindi !== currentQuestion.explanationEnglish) {
+      return `${currentQuestion.explanationEnglish}\n\n---\n\n**🇮🇳 हिंदी व्याख्या:**\n\n${currentQuestion.explanationHindi}`;
+    }
+    return currentQuestion.explanation;
+  };
 
   // Report AI Auditing State
   const [isAuditingReport, setIsAuditingReport] = useState(false);
@@ -508,6 +741,7 @@ const Quiz: React.FC<QuizProps> = ({
 
   // Sync current question's state on question change
   useEffect(() => {
+    setLastAnswerStatus(null);
     if (!currentQuestion) {
       setSelectedOption(null);
       setShowFeedback(false);
@@ -523,6 +757,7 @@ const Quiz: React.FC<QuizProps> = ({
       setSelectedOption(existing.selectedOptionIndex);
       if (mode === 'PRACTICE') {
         setShowFeedback(true);
+        setLastAnswerStatus(existing.isCorrect ? 'correct' : 'incorrect');
       } else {
         setShowFeedback(false);
       }
@@ -571,12 +806,18 @@ const Quiz: React.FC<QuizProps> = ({
       setShowFeedback(true);
 
       if (isCorrect) {
+        setLastAnswerStatus('correct');
         confetti({
-          particleCount: 110,
-          spread: 90,
+          particleCount: 120,
+          spread: 95,
           origin: { y: 0.55 },
           colors: ['#10b981', '#3b82f6', '#6366f1', '#f59e0b', '#ec4899']
         });
+      } else {
+        setLastAnswerStatus('incorrect');
+        if ('vibrate' in navigator) {
+          try { navigator.vibrate([80, 40, 80]); } catch {}
+        }
       }
     } else {
       // In TEST mode: Tapping an option selects choice, NO immediate correct answer/explanation revealed!
@@ -622,6 +863,39 @@ const Quiz: React.FC<QuizProps> = ({
       setShowFeedback(false);
       setCurrentQuestionIndex(currentQuestionIndex - 1);
     }
+  };
+
+  // Check if the current question has been answered
+  const isCurrentQuestionAnswered = selectedOption !== null || userAnswers.some(a => 
+    a.questionIndex !== undefined 
+      ? a.questionIndex === currentQuestionIndex 
+      : (!!a.questionId && !!currentQuestion?.id && a.questionId === currentQuestion.id && a.selectedOptionIndex !== null && a.selectedOptionIndex !== undefined)
+  );
+
+  // Enhanced Re-attempt Question handler:
+  // 1. Clears current question selection
+  // 2. Removes recorded answer from userAnswers state
+  // 3. Hides feedback and solution so student can re-attempt cleanly
+  // 4. Resets per-question timer if applicable
+  const handleReAttemptQuestion = () => {
+    if (!currentQuestion) return;
+
+    setSelectedOption(null);
+    setShowFeedback(false);
+    setLastAnswerStatus(null);
+
+    setUserAnswers(prev => prev.filter(a => 
+      a.questionIndex !== undefined 
+        ? a.questionIndex !== currentQuestionIndex 
+        : (!!a.questionId && !!currentQuestion.id ? a.questionId !== currentQuestion.id : true)
+    ));
+
+    if (effectiveTimePerQ > 0) {
+      setQuestionTimer(effectiveTimePerQ);
+    }
+
+    setReportToast(`↺ Question ${currentQuestionIndex + 1} reset! You can select and re-attempt now.`);
+    setTimeout(() => setReportToast(null), 3000);
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -695,317 +969,1050 @@ const Quiz: React.FC<QuizProps> = ({
     return formatDuration(secs);
   };
 
+  const correctCount = userAnswers.filter(a => a.isCorrect).length;
+  const incorrectCount = userAnswers.filter(a => a.selectedOptionIndex !== null && a.selectedOptionIndex !== undefined && !a.isCorrect).length;
+  const answeredCount = userAnswers.filter(a => a.selectedOptionIndex !== null && a.selectedOptionIndex !== undefined).length;
+  const unattemptedCount = Math.max(0, quiz.questions.length - answeredCount);
+  const markedCount = markedForReviewIndices.size;
+
   return (
     <div className="fixed inset-0 z-[100] flex flex-col bg-[#fcfdfe] dark:bg-slate-950 text-xs select-text">
-      {/* Top Navigation Bar with premium dark focus styling */}
-      <div className="bg-slate-900 text-white dark:bg-slate-950 border-b border-slate-800 px-4 py-2.5 shadow-md">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button 
-              onClick={() => setShowPalette(!showPalette)} 
-              className="flex items-center gap-1 px-2.5 py-1.5 bg-blue-500/10 text-blue-400 hover:bg-blue-500/25 active:scale-95 rounded-xl font-black text-[10px] uppercase tracking-wider transition-all border border-blue-500/30 shadow-xs shrink-0"
-              title="Open Question Navigator"
+      {/* ========================================================================= */}
+      {/* DESKTOP TESTBOOK EXAM & SOLUTIONS INTERFACE (>= lg screens)               */}
+      {/* ========================================================================= */}
+      <div className="hidden lg:flex flex-col h-full w-full select-text bg-white dark:bg-slate-950">
+        {/* Top Header Bar (Premium Deep Slate & Indigo Gradient) */}
+        <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white border-b border-slate-800/80 px-6 py-2 shadow-md flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              onClick={() => setShowExitConfirm(true)}
+              className="p-1.5 rounded-full hover:bg-white/10 transition-colors text-white shrink-0"
+              title="Exit Test"
             >
-              <HelpCircle size={11} className="text-blue-400 animate-pulse shrink-0" />
-              <span>{currentQuestionIndex + 1}{quiz.isInfinite ? "" : ` / ${quiz.questions.length}`}</span>
+              <ArrowLeft size={18} />
+            </button>
+            <div className="h-5 w-px bg-white/10 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-sm font-black tracking-tight leading-tight">Exam Portal</div>
+              <div className="text-[10px] text-slate-300 font-medium truncate max-w-xl">
+                {quiz.title || 'Latest PYP Quant Subject Test 1'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {/* Rate the Test */}
+            <div className="flex items-center gap-2 bg-slate-800/60 border border-white/10 px-3 py-1 rounded-full shadow-xs">
+              <span className="text-xs font-semibold text-white">Rate the Test</span>
+              <div className="flex items-center gap-1">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setTestRating(star)}
+                    className="transition-transform hover:scale-125 focus:outline-none"
+                    title={`Rate ${star} star${star > 1 ? 's' : ''}`}
+                  >
+                    <Star
+                      size={15}
+                      className={star <= testRating ? "text-amber-300 fill-amber-300" : "text-white/70 hover:text-white"}
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* ANALYTICS Button */}
+            <button
+              onClick={() => setShowSubmitConfirm(true)}
+              className="px-5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/30 text-white font-black text-xs uppercase tracking-wider transition-all active:scale-95 shadow-xs"
+            >
+              ANALYTICS
             </button>
 
-            {/* Mode Badge */}
-            <span className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[8px] font-black uppercase tracking-widest bg-slate-800 text-indigo-400 border border-slate-700`}>
-              {mode === 'PRACTICE' ? <Sparkles size={10} /> : <CheckSquare size={10} />}
-              {mode === 'PRACTICE' ? 'Practice Mode' : 'Quiz Exam Mode'}
-            </span>
-
-            {/* Timer Display (Clickable to Pause/Resume) */}
-            <button 
+            {/* Test Timer (Click to Pause) - Compact with Reverse Circular Countdown Ring */}
+            <button
               onClick={() => setIsPaused(!isPaused)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-extrabold text-[10px] border shrink-0 transition-all cursor-pointer active:scale-95 ${
-                isPaused 
-                  ? 'bg-amber-500 text-white border-amber-400 animate-bounce shadow-md' 
-                  : 'bg-slate-800 text-emerald-400 border-slate-700 hover:bg-slate-750'
-              }`}
-              title={isPaused ? "Click to Resume Test" : "Click to Pause Test"}
+              className="px-2.5 py-1 rounded-md bg-slate-950/80 text-emerald-400 font-mono font-bold text-[10px] flex items-center gap-1.5 border border-slate-700/80 transition-all active:scale-95 shadow-xs"
+              title={isPaused ? "Resume Test" : "Pause Test"}
             >
-              <Timer size={12} className={`${isPaused ? 'text-white animate-spin' : 'text-emerald-400 animate-pulse'} shrink-0`} />
-              <span>
-                {isPaused 
-                  ? 'PAUSED (Click)' 
-                  : totalSecondsAllowed > 0 
-                    ? formatTime(remainingSeconds)
-                    : formatTime(timer)}
-              </span>
-              {effectiveTimePerQ > 0 && !isPaused && (
-                <div className="flex items-center gap-1 ml-1.5 pl-1.5 border-l border-slate-700 bg-amber-500/15 text-amber-300 px-2 py-0.5 rounded-lg border border-amber-500/30">
-                  <span className="text-[8px] uppercase tracking-wider font-black text-amber-400">Q-Time:</span>
-                  <span className={`font-mono text-[10px] ${questionTimer <= 5 ? 'text-rose-400 font-black animate-pulse' : 'text-amber-300 font-extrabold'}`}>
-                    {questionTimer}s
-                  </span>
-                </div>
-              )}
+              {/* Reverse Time Lapse Round Circular Progress Ring */}
+              <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
+                <svg className="w-4 h-4 transform -rotate-90">
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="6"
+                    className="stroke-slate-800"
+                    strokeWidth="2"
+                    fill="transparent"
+                  />
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="6"
+                    className={isPaused ? "stroke-amber-300 transition-all duration-300" : "stroke-emerald-400 transition-all duration-300"}
+                    strokeWidth="2"
+                    strokeDasharray={37.7}
+                    strokeDashoffset={
+                      totalSecondsAllowed > 0
+                        ? 37.7 * (remainingSeconds / totalSecondsAllowed)
+                        : 37.7 * ((timer % 60) / 60)
+                    }
+                    strokeLinecap="round"
+                    fill="transparent"
+                  />
+                </svg>
+                <div className={`w-1 h-1 rounded-full ${isPaused ? 'bg-amber-200 animate-ping' : 'bg-emerald-400 animate-pulse'}`} />
+              </div>
+              <span>{isPaused ? "PAUSED" : totalSecondsAllowed > 0 ? formatTime(remainingSeconds) : formatTime(timer)}</span>
             </button>
-          </div>
-          
-          <div className="flex-1 max-w-xs h-1 bg-slate-800 rounded-full overflow-hidden mx-2 hidden md:block">
-            <div className={`h-full bg-blue-500 transition-all duration-500 ${quiz.isInfinite ? 'animate-pulse' : ''}`} style={{ width: `${progressPercent}%` }} />
-          </div>
 
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            <button 
+            {/* Fullscreen Toggle */}
+            <button
               onClick={toggleFullscreen}
-              className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-blue-400 transition-all hidden sm:block border border-slate-700 shrink-0"
+              className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-all shrink-0"
               title="Fullscreen"
             >
-              <Maximize2 size={13} />
-            </button>
-            <button 
-              onClick={() => onSaveQuestion({ quizTitle: quiz.title, question: currentQuestion })} 
-              className={`p-1.5 rounded-lg transition-all shrink-0 ${savedIds.has(currentQuestion.id) ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400 hover:text-blue-400'}`}
-              title="Bookmark Question"
-            >
-              <Bookmark size={13} fill={savedIds.has(currentQuestion.id) ? "currentColor" : "none"} />
-            </button>
-            <button 
-              onClick={() => setShowReportModal(true)} 
-              className="p-1.5 rounded-lg bg-rose-950/20 text-rose-400 border border-rose-900/40 hover:bg-rose-900/40 transition-all flex items-center gap-1 font-bold text-[9px] uppercase tracking-wider shrink-0"
-              title="Report Wrong Answer / Issue"
-            >
-              <AlertTriangle size={13} />
-              <span className="hidden sm:inline">Report</span>
-            </button>
-            <button 
-              onClick={() => setShowSubmitConfirm(true)}
-              className="px-3 sm:px-4 py-1.5 bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-[10px] uppercase tracking-wider rounded-xl shadow-md hover:from-emerald-600 hover:to-teal-600 active:scale-95 transition-all shrink-0"
-            >
-              <span>Submit<span className="hidden sm:inline"> Test</span></span>
+              <Maximize2 size={14} />
             </button>
           </div>
         </div>
-      </div>
 
-      {/* Question Body with Touch Swipe Detection */}
-      <div 
-        className={`flex-1 ${isPaused || showSubmitConfirm || showExitConfirm || showReportModal || showAiModal || showPalette ? 'overflow-hidden' : 'overflow-y-auto'} px-0 sm:px-4 pt-1.5 pb-6 relative touch-pan-y`}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-      >
-        {isPaused && (
-          <div className="fixed inset-0 z-[200] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
-            <div className="bg-white dark:bg-slate-900 w-full max-w-sm p-8 rounded-[2.5rem] shadow-2xl border border-amber-500/30 text-center animate-in zoom-in-95 duration-300">
-              <div className="w-16 h-16 bg-amber-500/10 text-amber-500 rounded-3xl flex items-center justify-center mx-auto mb-5 shadow-inner">
-                <Timer size={32} className="animate-pulse" />
-              </div>
-              <h3 className="text-base font-black text-slate-900 dark:text-white uppercase tracking-tight mb-2">Test Paused</h3>
-              <p className="text-slate-500 dark:text-slate-400 text-xs mb-6">
-                Your timer and progress are safely frozen in <span className="font-bold text-amber-600 dark:text-amber-400">{mode === 'PRACTICE' ? 'Practice Mode' : 'Quiz Exam Mode'}</span>. Take your time!
-              </p>
-              
-              <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-2xl mb-6 flex justify-around text-center">
-                <div>
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Question</div>
-                  <div className="text-sm font-black text-slate-900 dark:text-white">{currentQuestionIndex + 1} / {quiz.questions.length}</div>
-                </div>
-                <div className="w-px bg-slate-200 dark:bg-slate-700" />
-                <div>
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Time Elapsed</div>
-                  <div className="text-sm font-black text-blue-600 dark:text-blue-400 font-mono">{formatTime(timer)}</div>
-                </div>
-              </div>
+        {/* Sub-Header: SECTIONS & Language & Text Size */}
+        <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 py-2.5 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              SECTIONS
+            </span>
+            <button className="px-5 py-1.5 rounded-lg bg-[#0b7b99] text-white font-bold text-xs shadow-xs">
+              Test
+            </button>
+          </div>
 
-              <div className="space-y-2">
-                <button 
-                  onClick={() => setIsPaused(false)}
-                  className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg shadow-amber-500/25 active:scale-95 transition-all flex items-center justify-center gap-2"
+          <div className="flex items-center gap-3">
+            {/* Font Size Selector / Filter Picker */}
+            <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700/70">
+              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">Size:</span>
+              <select
+                value={quizFontSize}
+                onChange={(e) => {
+                  const px = parseInt(e.target.value, 10);
+                  setQuizFontSize(px);
+                  try {
+                    localStorage.setItem('quiz_font_size_px', String(px));
+                  } catch {}
+                }}
+                className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-0.5 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none cursor-pointer"
+                title="Select font size filter"
+              >
+                <option value={12}>12px (Small)</option>
+                <option value={14}>14px (Normal)</option>
+                <option value={16}>16px (Medium)</option>
+                <option value={18}>18px (Large)</option>
+                <option value={20}>20px (XL)</option>
+                <option value={24}>24px (Huge)</option>
+              </select>
+              <div className="flex items-center gap-0.5 border-l border-slate-300 dark:border-slate-700 pl-1">
+                <button
+                  type="button"
+                  onClick={() => changeFontSize(-2)}
+                  className="px-1 py-0.5 rounded text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  title="Small text (A-)"
                 >
-                  <Play size={16} fill="currentColor" /> Resume Test
+                  A-
                 </button>
-                {onSaveAndExit && (
-                  <button 
-                    onClick={() => onSaveAndExit({ quiz, quizConfig: quizConfig || {mode:'PRACTICE',positiveMarks:1,negativeMarks:0.25,timePerQuestion:0,testDurationMinutes:0}, currentQuestionIndex, userAnswers, timer })}
-                    className="w-full py-3 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-black text-[10px] uppercase tracking-wider rounded-xl hover:bg-slate-200 transition-all flex items-center justify-center gap-2"
+                <button
+                  type="button"
+                  onClick={resetFontSize}
+                  className={`px-1 py-0.5 rounded text-xs font-bold ${quizFontSize === 14 ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
+                  title="Default size (14px)"
+                >
+                  A
+                </button>
+                <button
+                  type="button"
+                  onClick={() => changeFontSize(2)}
+                  className="px-1 py-0.5 rounded text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  title="Large text (A+)"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-[11px]">View in:</span>
+              <select
+                value={quizDisplayLang === 'hi' ? 'Hindi' : quizDisplayLang === 'both' ? 'Both' : 'English'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'Hindi') handleSetDisplayLang('hi');
+                  else if (val === 'Both') handleSetDisplayLang('both');
+                  else handleSetDisplayLang('en');
+                }}
+                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1 text-xs font-semibold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-cyan-500 cursor-pointer"
+              >
+                <option value="English">English</option>
+                <option value="Hindi">हिंदी (Hindi)</option>
+                <option value="Both">Bilingual (Both)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Main 2-Column Split Workspace */}
+        <div className="flex-1 flex overflow-hidden min-h-0 relative">
+          {/* Left Column: Question & Solution Pane */}
+          <div className="flex-1 flex flex-col h-full bg-white dark:bg-slate-950 overflow-hidden min-w-0">
+            {/* Question Header Strip */}
+            <div className="px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 bg-white dark:bg-slate-950">
+              <div className="flex items-center gap-3">
+                <span className="text-sm font-black text-slate-900 dark:text-white">
+                  Question No.{currentQuestionIndex + 1}
+                </span>
+
+                <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
+                  selectedOption !== null
+                    ? 'bg-slate-800 text-white dark:bg-slate-700'
+                    : visitedIndices.has(currentQuestionIndex)
+                    ? 'bg-slate-500 text-white'
+                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                }`}>
+                  {selectedOption !== null ? 'Attempted' : 'Skipped'}
+                </span>
+
+                <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+                  <Clock size={13} className="text-amber-500" />
+                  <span>You: <strong className="font-mono text-slate-900 dark:text-slate-100">{formatTime(questionTimes[currentQuestionIndex] || 0)}</strong></span>
+                  <span className="text-slate-300 dark:text-slate-700 mx-0.5">|</span>
+                  <span>Avg: <strong className="font-mono text-slate-500">00:46</strong></span>
+                </div>
+
+                <div className="text-xs text-slate-600 dark:text-slate-400">
+                  Marks <span className="inline-block px-2 py-0.5 bg-slate-700 text-white rounded text-[11px] font-bold">+{quizConfig?.positiveMarks || 1}</span>
+                </div>
+              </div>
+
+              {/* Right Action Tools: Bookmark, Report, Mark */}
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => onSaveQuestion({ quizTitle: quiz.title, question: currentQuestion })}
+                  className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded transition-colors ${
+                    savedIds.has(currentQuestion.id)
+                      ? 'text-cyan-600 font-bold bg-cyan-50 dark:bg-cyan-950/40'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-cyan-600'
+                  }`}
+                  title="Bookmark Question"
+                >
+                  <Bookmark size={13} fill={savedIds.has(currentQuestion.id) ? "currentColor" : "none"} />
+                  <span>{savedIds.has(currentQuestion.id) ? "Saved" : "Save"}</span>
+                </button>
+
+                <button
+                  onClick={() => setShowReportModal(true)}
+                  className="flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-rose-600 px-2.5 py-1 rounded transition-colors"
+                  title="Report Issue / Fix Key"
+                >
+                  <AlertTriangle size={13} />
+                  <span>Report</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setMarkedForReviewIndices(prev => {
+                      const next = new Set(prev);
+                      if (next.has(currentQuestionIndex)) next.delete(currentQuestionIndex);
+                      else next.add(currentQuestionIndex);
+                      return next;
+                    });
+                  }}
+                  className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded transition-colors ${
+                    markedForReviewIndices.has(currentQuestionIndex)
+                      ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 font-bold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-purple-600'
+                  }`}
+                  title="Mark for Review"
+                >
+                  <CheckSquare2 size={13} />
+                  <span>{markedForReviewIndices.has(currentQuestionIndex) ? "Marked" : "Review Later"}</span>
+                </button>
+
+                {/* In-Quiz Language Switcher for Fullscreen */}
+                <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <span className="text-[9px] font-bold text-slate-400 pl-1">🌐</span>
+                  {(['en', 'hi', 'both'] as const).map(lang => (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => handleSetDisplayLang(lang)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase transition-all ${
+                        quizDisplayLang === lang
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                      }`}
+                    >
+                      {lang === 'both' ? 'Both' : lang === 'hi' ? 'हिंदी' : 'EN'}
+                    </button>
+                  ))}
+                </div>
+
+                {/* AI Translate Button for Fullscreen if any question lacks Hindi */}
+                {currentQuiz.questions.some(q => !q.questionHindi) && (
+                  <button
+                    type="button"
+                    onClick={handleTranslateFullQuiz}
+                    disabled={isTranslatingQuiz}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-amber-500/15 via-indigo-500/15 to-blue-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/20 active:scale-95 transition-all shadow-xs disabled:opacity-50"
+                    title="Translate test to Hindi using Gemini AI"
                   >
-                    <LogOut size={14} /> Save & Exit for Later
+                    {isTranslatingQuiz ? (
+                      <>
+                        <Loader2 size={12} className="animate-spin text-indigo-500" />
+                        <span>{translateProgress ? `${translateProgress.current}/${translateProgress.total}` : 'Translating...'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles size={12} className="text-amber-400" />
+                        <span>Translate AI</span>
+                      </>
+                    )}
                   </button>
                 )}
               </div>
             </div>
-          </div>
-        )}
 
-        {/* Quiz Name Box (moved slightly up as requested) */}
-        <div className="w-full max-w-2xl mx-auto mb-2 px-4 sm:px-0">
-          <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800/80 rounded-2xl flex items-center justify-between gap-2 shadow-2xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0" />
-              <span className="font-extrabold text-xs text-slate-900 dark:text-white truncate">
-                {quiz.title}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span className={`px-2 py-0.5 bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 text-[8px] font-black uppercase tracking-widest rounded-md ${quiz.isInfinite ? 'animate-pulse' : ''}`}>
-                {mode === 'PRACTICE' ? 'Practice Mode' : 'Quiz Exam Mode'}
-              </span>
-              {quiz.isInfinite && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 text-[8px] font-black uppercase tracking-widest border border-emerald-200 dark:border-emerald-900/40">
-                  <Sparkles size={8} className="animate-spin" />
-                  {isFetchingNext ? "Buffering..." : `${Math.max(0, quiz.questions.length - (currentQuestionIndex + 1))} Backup`}
-                </span>
+            {/* Question Body & Options Area */}
+            <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4 custom-scrollbar select-text">
+              {/* Question Statement with user-adjustable font size */}
+              <div 
+                className={`text-slate-900 dark:text-white leading-relaxed select-text font-serif ${getQuestionTextClass()}`}
+                style={{ fontSize: `${quizFontSize}px` }}
+              >
+                {renderQuestionStatement(getQuestionTextClass(), { fontSize: `${quizFontSize}px` })}
+              </div>
+
+              {/* Options */}
+              <div className="space-y-2.5 pt-1">
+                {currentQuestion.options.map((option, idx) => {
+                  const isSelected = selectedOption === idx;
+                  const isCorrect = idx === currentQuestion.correctAnswerIndex;
+                  const showResult = mode === 'PRACTICE' && showFeedback;
+
+                  let rowClasses = "w-full text-left px-4 py-2.5 sm:py-3 rounded-xl border transition-all flex items-center justify-between cursor-pointer min-h-[46px] sm:min-h-[48px] ";
+                  let optionContent = null;
+
+                  if (showResult) {
+                    if (isCorrect) {
+                      rowClasses += "bg-[#16a34a] border-[#16a34a] text-white shadow-sm animate-quiz-success ring-2 ring-emerald-400/40 font-bold ";
+                      optionContent = (
+                        <>
+                          <div className="flex items-center gap-3">
+                            <div className={`rounded-full bg-white text-[#16a34a] flex items-center justify-center font-bold shrink-0 ${getOptionBadgeClass()}`}>
+                              <Check size={16} className="stroke-[3]" />
+                            </div>
+                            <span className={getOptionTextClass()} style={{ fontSize: `${quizFontSize}px` }}>{renderOptionLabel(idx, option)}</span>
+                          </div>
+                          <span className="px-2.5 py-0.5 rounded-md bg-white/25 text-white font-bold text-[11px] border border-white/40 flex items-center gap-1 shadow-xs">
+                            <Check size={12} className="stroke-[3]" /> Correct
+                          </span>
+                        </>
+                      );
+                    } else if (isSelected) {
+                      rowClasses += "bg-[#dc2626] border-[#dc2626] text-white shadow-sm animate-quiz-shake ring-2 ring-rose-400/40 font-bold ";
+                      optionContent = (
+                        <>
+                          <div className="flex items-center gap-3">
+                            <div className={`rounded-full bg-white text-[#dc2626] flex items-center justify-center font-bold shrink-0 ${getOptionBadgeClass()}`}>
+                              <X size={16} className="stroke-[3]" />
+                            </div>
+                            <span className={getOptionTextClass()} style={{ fontSize: `${quizFontSize}px` }}>{renderOptionLabel(idx, option)}</span>
+                          </div>
+                          <span className="px-2.5 py-0.5 rounded-md bg-white/25 text-white font-bold text-[11px] border border-white/40 flex items-center gap-1 shadow-xs">
+                            <X size={12} className="stroke-[3]" /> Wrong
+                          </span>
+                        </>
+                      );
+                    } else {
+                      rowClasses += "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 opacity-60 ";
+                      optionContent = (
+                        <div className="flex items-center gap-3">
+                          <div className={`rounded-full border border-slate-300 dark:border-slate-600 flex items-center justify-center font-bold text-slate-400 shrink-0 ${getOptionBadgeClass()}`}>
+                            {String.fromCharCode(65 + idx)}
+                          </div>
+                          <span className={getOptionTextClass()} style={{ fontSize: `${quizFontSize}px` }}>{renderOptionLabel(idx, option)}</span>
+                        </div>
+                      );
+                    }
+                  } else {
+                    if (isSelected) {
+                      rowClasses += "bg-indigo-50 dark:bg-indigo-950/30 border-indigo-500 text-indigo-700 dark:text-indigo-300 ring-1.5 ring-indigo-500/30 font-bold shadow-xs ";
+                      optionContent = (
+                        <div className="flex items-center gap-3">
+                          <div className={`rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold shrink-0 ${getOptionBadgeClass()}`}>
+                            {String.fromCharCode(65 + idx)}
+                          </div>
+                          <span className={getOptionTextClass()} style={{ fontSize: `${quizFontSize}px` }}>{renderOptionLabel(idx, option)}</span>
+                        </div>
+                      );
+                    } else {
+                      rowClasses += "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-850 hover:border-slate-300 dark:hover:border-slate-700 ";
+                      optionContent = (
+                        <div className="flex items-center gap-3">
+                          <div className={`rounded-full border border-slate-300 dark:border-slate-600 flex items-center justify-center font-bold text-slate-400 shrink-0 ${getOptionBadgeClass()}`}>
+                            {String.fromCharCode(65 + idx)}
+                          </div>
+                          <span className={getOptionTextClass()} style={{ fontSize: `${quizFontSize}px` }}>{renderOptionLabel(idx, option)}</span>
+                        </div>
+                      );
+                    }
+                  }
+
+                  return (
+                    <button
+                      key={idx}
+                      disabled={(mode === 'PRACTICE' && showFeedback) || (effectiveTimePerQ > 0 && questionTimer === 0)}
+                      onClick={() => handleOptionClick(idx)}
+                      className={rowClasses}
+                    >
+                      {optionContent}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Solution Section */}
+              {((mode === 'PRACTICE' && showFeedback) || isCurrentQuestionAnswered) && (
+                <div className="mt-8 pt-4 border-t border-slate-200 dark:border-slate-800 select-text">
+                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2 mb-4">
+                    <div className="inline-block border-b-2 border-indigo-600 text-indigo-600 dark:text-indigo-400 font-black text-sm pb-1 px-1">
+                      Solution
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => setShowAiModal(true)}
+                        className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs uppercase tracking-wider shadow-xs transition-all active:scale-95 cursor-pointer"
+                      >
+                        <Sparkles size={13} />
+                        <span>Ask AI for Step-by-Step</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div 
+                    className="space-y-3 text-slate-800 dark:text-slate-200 font-medium leading-relaxed"
+                    style={{ fontSize: `${quizFontSize}px` }}
+                  >
+                    <div className="font-bold text-slate-900 dark:text-white">Given:</div>
+                    <div className="bg-slate-50/70 dark:bg-slate-900/60 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 whitespace-pre-wrap">
+                      {normalizeExplanationText(currentQuestion.explanation) || "Step-by-step formula and solution derivation provided for this question."}
+                    </div>
+                  </div>
+                </div>
               )}
             </div>
-          </div>
-        </div>
 
-        {/* Premium Horizontal Question Circle Navigator Bar */}
-        <div className="w-full max-w-2xl mx-auto mb-3 px-4 sm:px-0">
-          <div 
-            className={`flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-1 w-full flex-nowrap scroll-smooth no-scrollbar ${
-              currentQuiz.questions.length > 6 ? 'justify-start' : 'justify-start sm:justify-center'
-            }`}
-            style={{
-              msOverflowStyle: 'none',
-              scrollbarWidth: 'none',
-              WebkitOverflowScrolling: 'touch'
-            }}
-          >
-            {currentQuiz.questions.map((_, i) => {
-              const status = getQuestionStatus(i);
-              const isActive = i === currentQuestionIndex;
-              
-              // Color mapping matches the gorgeous exam layout in user's reference image
-              let circleStyle = "";
-              if (isActive) {
-                if (status === 'correct') {
-                  circleStyle = "bg-emerald-500 text-white ring-4 ring-emerald-500/35 scale-105 z-10 font-black border-2 border-emerald-600 dark:border-emerald-400";
-                } else if (status === 'incorrect') {
-                  circleStyle = "bg-rose-500 text-white ring-4 ring-rose-500/35 scale-105 z-10 font-black border-2 border-rose-600 dark:border-rose-400";
-                } else if (status === 'answered') {
-                  circleStyle = "bg-emerald-600 text-white ring-4 ring-emerald-600/35 scale-105 z-10 font-black border-2 border-emerald-700 dark:border-emerald-400";
-                } else if (status === 'skipped') {
-                  circleStyle = "bg-amber-500 text-white ring-4 ring-amber-500/35 scale-105 z-10 font-black border-2 border-amber-600 dark:border-amber-400";
-                } else {
-                  circleStyle = "bg-blue-600 text-white ring-4 ring-blue-500/35 scale-105 z-10 font-black border-2 border-blue-700 dark:border-blue-400";
-                }
-              } else {
-                if (status === 'correct') {
-                  circleStyle = "bg-emerald-500 text-white hover:bg-emerald-600 border border-transparent";
-                } else if (status === 'incorrect') {
-                  circleStyle = "bg-rose-500 text-white hover:bg-rose-600 border border-transparent";
-                } else if (status === 'answered') {
-                  circleStyle = "bg-emerald-600 text-white hover:bg-emerald-700 border border-transparent";
-                } else if (status === 'skipped') {
-                  circleStyle = "bg-amber-500 text-white hover:bg-amber-600 border border-transparent";
-                } else {
-                  // Not visited yet
-                  circleStyle = "bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-700/60 hover:bg-slate-200/80 dark:hover:bg-slate-750";
-                }
-              }
+            {/* Bottom Controls Footer */}
+            <div className="border-t border-slate-200 dark:border-slate-800 px-6 py-3 flex items-center justify-between bg-white dark:bg-slate-950 shrink-0">
+              <button
+                onClick={handlePrevious}
+                disabled={currentQuestionIndex === 0}
+                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200 transition-all active:scale-95 disabled:opacity-40 disabled:pointer-events-none shadow-xs flex items-center gap-1.5"
+              >
+                <ChevronLeft size={15} /> Previous
+              </button>
 
-              return (
-                <button
-                  key={i}
-                  id={`circle-nav-${i}`}
-                  onClick={() => {
-                    setSlideDirection(i >= currentQuestionIndex ? 1 : -1);
-                    setSelectedOption(null);
-                    setShowFeedback(false);
-                    setCurrentQuestionIndex(i);
-                  }}
-                  className={`w-full max-w-[36px] sm:max-w-[40px] aspect-square text-xs sm:text-sm rounded-full flex items-center justify-center font-black transition-all active:scale-95 shrink-0 shadow-xs ${circleStyle}`}
-                >
-                  {i + 1}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+              <button
+                type="button"
+                onClick={handleReAttemptQuestion}
+                disabled={!isCurrentQuestionAnswered}
+                className={`flex items-center gap-1.5 px-4 py-2 rounded-xl font-bold text-xs uppercase tracking-wider transition-all border ${
+                  isCurrentQuestionAnswered
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700/80 shadow-xs active:scale-95 cursor-pointer'
+                    : 'opacity-40 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                }`}
+                title={isCurrentQuestionAnswered ? "Reset this question to re-attempt" : "Answer this question first to re-attempt"}
+              >
+                <RotateCcw size={13} className={isCurrentQuestionAnswered ? "text-amber-600 dark:text-amber-400" : ""} />
+                <span>Re-attempt</span>
+              </button>
 
-        <AnimatePresence mode="popLayout" custom={slideDirection}>
-          <motion.div
-            key={currentQuestionIndex}
-            custom={slideDirection}
-            variants={{
-              enter: (direction: number) => ({
-                x: direction > 0 ? "100%" : "-100%",
-                opacity: 0.8,
-              }),
-              center: {
-                x: "0%",
-                opacity: 1,
-              },
-              exit: (direction: number) => ({
-                x: direction > 0 ? "-100%" : "100%",
-                opacity: 0.8,
-              }),
-            }}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            transition={{
-              x: { type: "spring", stiffness: 280, damping: 28 },
-              opacity: { duration: 0.2 },
-            }}
-            className="w-full max-w-2xl mx-auto px-4 sm:px-0 space-y-4"
-          >
-            {effectiveTimePerQ > 0 && questionTimer === 0 && (
-               <div className="p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-2xl text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2 animate-in fade-in">
-                  <AlertCircle size={16} className="text-rose-600 shrink-0" />
-                  <span>Per-question time limit finished! Question locked and cannot be attempted anymore.</span>
-               </div>
-            )}
-
-            {/* Question Text with distinct background area and smart highlight */}
-            <div className="bg-blue-50/45 dark:bg-slate-900 border border-blue-100/50 dark:border-slate-850 px-4 sm:px-5 py-4 rounded-2xl shadow-3xs whitespace-pre-wrap break-words">
-              <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white leading-relaxed">
-                {highlightQuestionText(currentQuestion.question)}
-              </h3>
+              <button
+                onClick={handleNext}
+                disabled={isFetchingNext}
+                className="px-6 py-2.5 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5"
+              >
+                {currentQuestionIndex === quiz.questions.length - 1 && !quiz.isInfinite ? (mode === 'TEST' ? "Submit Test" : "Finish") : "Next"}
+                <ChevronRight size={15} />
+              </button>
             </div>
+          </div>
 
-            <div className="space-y-2.5">
-              {currentQuestion.options.map((option, idx) => {
-                const isSelected = selectedOption === idx;
-                const isCorrect = idx === currentQuestion.correctAnswerIndex;
-                let btnStyle = "bg-slate-50/50 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800 hover:bg-slate-100/80 dark:hover:bg-slate-850";
-                
-                if (mode === 'PRACTICE' && showFeedback) {
-                  // Practice mode instant feedback styling
-                  if (isCorrect) btnStyle = "bg-emerald-50 dark:bg-emerald-900/20 border-emerald-500 text-emerald-700 dark:text-emerald-400 shadow-2xs font-semibold";
-                  else if (isSelected) btnStyle = "bg-rose-50 dark:bg-rose-900/20 border-rose-500 text-rose-700 dark:text-rose-400 shadow-2xs font-semibold";
-                  else btnStyle = "opacity-40 grayscale-[0.5]";
-                } else if (isSelected) {
-                  // Test mode / pre-feedback selected styling
-                  btnStyle = "bg-blue-50 dark:bg-blue-900/30 border-blue-600 ring-2 ring-blue-500/20 text-blue-900 dark:text-blue-200 font-semibold shadow-2xs";
-                }
+          {/* Right Column: Sidebar & Question Palette */}
+          <div className={`border-l border-slate-200 dark:border-slate-800 flex flex-col h-full bg-[#f8fafc] dark:bg-slate-900/80 transition-all ${isPaletteCollapsed ? 'w-10' : 'w-72 2xl:w-80'} shrink-0 relative`}>
+            {/* Collapse/Expand tab button */}
+            <button
+              onClick={() => setIsPaletteCollapsed(!isPaletteCollapsed)}
+              className="absolute -left-3.5 top-1/2 -translate-y-1/2 z-20 w-7 h-7 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 shadow-md flex items-center justify-center cursor-pointer hover:bg-slate-50 text-slate-600 dark:text-slate-300"
+              title={isPaletteCollapsed ? "Expand Sidebar" : "Collapse Sidebar"}
+            >
+              {isPaletteCollapsed ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
+            </button>
 
-                return (
-                  <button 
-                    key={idx} 
-                    disabled={(mode === 'PRACTICE' && showFeedback) || (effectiveTimePerQ > 0 && questionTimer === 0)} 
-                    onClick={() => handleOptionClick(idx)} 
-                    className={`w-full text-left p-3.5 sm:p-4 rounded-2xl border transition-all flex items-center group ${btnStyle}`}
-                  >
-                    <div className={`w-7 h-7 sm:w-7.5 sm:h-7.5 rounded-full border flex items-center justify-center mr-3 font-black text-xs transition-all shrink-0 aspect-square
-                      ${isSelected ? 'bg-blue-600 border-blue-600 text-white shadow-xs' : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-850'}
-                    `}>
-                      {String.fromCharCode(65 + idx)}
+            {!isPaletteCollapsed && (
+              <>
+                {/* User Profile Header */}
+                <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900/60">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-full bg-[#00a8cc] text-white flex items-center justify-center font-bold">
+                      <UserIcon size={16} />
                     </div>
-                    <span className="font-semibold text-xs sm:text-sm leading-snug flex-1 text-slate-800 dark:text-slate-200">{option}</span>
-                    {mode === 'TEST' && isSelected && (
-                      <span className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[8px] font-black uppercase tracking-wider ml-2">Selected</span>
-                    )}
+                    <span className="font-bold text-xs text-slate-900 dark:text-white">
+                      {userName || 'Rohit'}
+                    </span>
+                  </div>
+
+                  <button
+                    onClick={() => setPaletteFilter(prev => prev === 'ALL' ? 'UNATTEMPTED' : prev === 'UNATTEMPTED' ? 'CORRECT' : prev === 'CORRECT' ? 'INCORRECT' : 'ALL')}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors"
+                    title="Filter Palette"
+                  >
+                    <Filter size={11} />
+                    <span>{paletteFilter === 'ALL' ? 'Filter' : paletteFilter}</span>
                   </button>
-                );
-              })}
+                </div>
+
+                {/* Status Counters Grid */}
+                <div className="p-3 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-2 text-xs bg-white dark:bg-slate-900/40">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded bg-[#16a34a] text-white font-bold text-[10px] flex items-center justify-center">{correctCount}</span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Correct</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-bold text-[10px] flex items-center justify-center bg-white dark:bg-slate-800">{unattemptedCount}</span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Unattempted</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded bg-[#dc2626] text-white font-bold text-[10px] flex items-center justify-center">{incorrectCount}</span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Incorrect</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded bg-amber-500 text-white font-bold text-[10px] flex items-center justify-center">{markedCount}</span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Partially Correct</span>
+                  </div>
+                </div>
+
+
+
+                {/* SECTION Header */}
+                <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-black uppercase text-slate-700 dark:text-slate-300 bg-slate-100/60 dark:bg-slate-800/40">
+                  SECTION : Test
+                </div>
+
+                {/* 5-Column Question Palette Grid */}
+                <div className="flex-1 overflow-y-auto p-3 custom-scrollbar">
+                  <div className="grid grid-cols-5 gap-2">
+                    {quiz.questions
+                      .map((_, i) => i)
+                      .filter(i => {
+                        if (paletteFilter === 'ALL') return true;
+                        const status = getQuestionStatus(i);
+                        if (paletteFilter === 'CORRECT') return status === 'correct';
+                        if (paletteFilter === 'INCORRECT') return status === 'incorrect';
+                        if (paletteFilter === 'UNATTEMPTED') return status === 'unvisited' || status === 'skipped';
+                        if (paletteFilter === 'MARKED') return markedForReviewIndices.has(i);
+                        return true;
+                      })
+                      .map((i) => {
+                        const status = getQuestionStatus(i);
+                        const isCurrent = i === currentQuestionIndex;
+                        const isMarked = markedForReviewIndices.has(i);
+
+                        let boxClass = "aspect-square rounded-md text-xs font-bold transition-all flex items-center justify-center cursor-pointer ";
+
+                        if (isMarked) {
+                          boxClass += "bg-[#9333ea] text-white";
+                        } else if (status === 'correct') {
+                          boxClass += "bg-[#16a34a] text-white";
+                        } else if (status === 'incorrect') {
+                          boxClass += "bg-[#dc2626] text-white";
+                        } else if (status === 'answered') {
+                          boxClass += "bg-[#16a34a] text-white";
+                        } else {
+                          boxClass += "bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:border-slate-400";
+                        }
+
+                        if (isCurrent) {
+                          boxClass += " ring-2 ring-blue-500 ring-offset-1 font-black scale-105 shadow-sm";
+                        }
+
+                        return (
+                          <button
+                            key={i}
+                            onClick={() => {
+                              setSlideDirection(i >= currentQuestionIndex ? 1 : -1);
+                              setSelectedOption(null);
+                              setShowFeedback(false);
+                              setCurrentQuestionIndex(i);
+                            }}
+                            className={boxClass}
+                          >
+                            {i + 1}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                {/* Bottom Palette Buttons */}
+                <div className="p-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-2 bg-white dark:bg-slate-900">
+                  <button
+                    onClick={() => setShowQuestionPaperModal(true)}
+                    className="px-3 py-2 rounded-lg text-xs font-bold bg-[#bae6fd] hover:bg-[#7dd3fc] text-[#0369a1] dark:bg-slate-800 dark:text-slate-200 transition-all text-center shadow-2xs active:scale-95"
+                  >
+                    Question Paper
+                  </button>
+                  <button
+                    onClick={() => setShowSubmitConfirm(true)}
+                    className="px-3 py-2 rounded-lg text-xs font-bold bg-[#0284c7] hover:bg-[#0369a1] text-white transition-all text-center shadow-2xs active:scale-95"
+                  >
+                    Summary
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* ========================================================================= */}
+      {/* MOBILE EXAM INTERFACE (< lg screens)                                      */}
+      {/* ========================================================================= */}
+      <div className="flex lg:hidden flex-col h-full w-full select-text overflow-hidden relative">
+        {/* Top Navigation Bar with premium dark focus styling */}
+        <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white border-b border-slate-800 px-3 py-1.5 shadow-md shrink-0">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-2">
+            {/* Left: Back Arrow + Quiz Title in small font as requested */}
+            <div className="flex items-center gap-1.5 min-w-0 shrink flex-1">
+              <button 
+                onClick={() => setShowExitConfirm(true)}
+                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors shrink-0"
+                title="Exit Test"
+              >
+                <ArrowLeft size={14} />
+              </button>
+
+              <div className="min-w-0 flex-1">
+                <div className="text-[10px] font-bold text-slate-100 truncate leading-tight" title={quiz.title}>
+                  {quiz.title}
+                </div>
+                <div className="flex items-center gap-1 text-[8px] text-slate-400 font-medium">
+                  <span className="text-blue-400 font-extrabold">{mode === 'PRACTICE' ? 'Practice' : 'Exam'}</span>
+                  <span>•</span>
+                  <span>Q.{currentQuestionIndex + 1}/{quiz.questions.length}</span>
+                </div>
+              </div>
             </div>
 
-            {mode === 'PRACTICE' && showFeedback && (
-              <DecoratedExplanation 
-                explanation={currentQuestion.explanation} 
-                onAskAi={() => setShowAiModal(true)}
-              />
-            )}
-          </motion.div>
-        </AnimatePresence>
-      </div>
+            {/* Right Header Controls: Reverse Circular Timer & Submit */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Timer Display with Reverse Circular Time Lapse Ring Indicator */}
+              <button 
+                onClick={() => setIsPaused(!isPaused)}
+                className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md font-black text-[8px] font-mono border shrink-0 transition-all cursor-pointer active:scale-95 shadow-2xs ${
+                  isPaused 
+                    ? 'bg-amber-500 text-white border-amber-400 animate-bounce' 
+                    : 'bg-slate-950/80 text-emerald-400 border-slate-700/80 hover:border-emerald-500/50'
+                }`}
+                title={isPaused ? "Resume Test" : "Pause Test"}
+              >
+                {/* Reverse Time Lapse Round Circular Progress Ring */}
+                <div className="relative w-3.5 h-3.5 flex items-center justify-center shrink-0">
+                  <svg className="w-3.5 h-3.5 transform -rotate-90">
+                    <circle
+                      cx="7"
+                      cy="7"
+                      r="5"
+                      className="stroke-slate-800"
+                      strokeWidth="1.5"
+                      fill="transparent"
+                    />
+                    <circle
+                      cx="7"
+                      cy="7"
+                      r="5"
+                      className={isPaused ? "stroke-amber-300 transition-all duration-300" : "stroke-emerald-400 transition-all duration-300"}
+                      strokeWidth="1.5"
+                      strokeDasharray={31.4}
+                      strokeDashoffset={
+                        totalSecondsAllowed > 0
+                          ? 31.4 * (remainingSeconds / totalSecondsAllowed)
+                          : 31.4 * ((timer % 60) / 60)
+                      }
+                      strokeLinecap="round"
+                      fill="transparent"
+                    />
+                  </svg>
+                  <div className={`w-0.5 h-0.5 rounded-full ${isPaused ? 'bg-amber-200 animate-ping' : 'bg-emerald-400 animate-pulse'}`} />
+                </div>
+
+                <span>
+                  {isPaused 
+                    ? 'PAUSED' 
+                    : totalSecondsAllowed > 0 
+                      ? formatTime(remainingSeconds)
+                      : formatTime(timer)}
+                </span>
+              </button>
+
+              <button 
+                onClick={() => setShowSubmitConfirm(true)}
+                className="px-2.5 py-1 bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-[10px] uppercase tracking-wider rounded-lg shadow-xs hover:from-emerald-600 hover:to-teal-600 active:scale-95 transition-all shrink-0"
+              >
+                <span>Submit</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Floating Questions Navigation Button */}
+        <button
+          onClick={() => setShowPalette(true)}
+          className="fixed bottom-20 right-4 z-40 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white px-3.5 py-2.5 rounded-full shadow-xl flex items-center gap-2 font-black text-xs border border-white/20 hover:scale-105 active:scale-95 transition-all cursor-pointer group"
+          title="Open Question Navigation Palette"
+        >
+          <LayoutGrid size={15} className="group-hover:rotate-12 transition-transform text-amber-300" />
+          <span>Q.{currentQuestionIndex + 1}/{quiz.questions.length}</span>
+        </button>
+
+        {/* Question Body with Touch Swipe & Sticky Circle Navigator */}
+        <div 
+          className={`flex-1 ${isPaused || showSubmitConfirm || showExitConfirm || showReportModal || showAiModal || showPalette ? 'overflow-hidden' : 'overflow-y-auto'} px-0 sm:px-4 pt-0 pb-6 relative touch-pan-y`}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+        >
+          {isPaused && (
+            <div className="fixed inset-0 z-[200] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
+              <div className="bg-white dark:bg-slate-900 w-full max-w-sm p-8 rounded-[2.5rem] shadow-2xl border border-amber-500/30 text-center animate-in zoom-in-95 duration-300">
+                <div className="w-16 h-16 bg-amber-500/10 text-amber-500 rounded-3xl flex items-center justify-center mx-auto mb-5 shadow-inner">
+                  <Timer size={32} className="animate-pulse" />
+                </div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white uppercase tracking-tight mb-2">Test Paused</h3>
+                <p className="text-slate-500 dark:text-slate-400 text-xs mb-6">
+                  Your timer and progress are safely frozen in <span className="font-bold text-amber-600 dark:text-amber-400">{mode === 'PRACTICE' ? 'Practice Mode' : 'Quiz Exam Mode'}</span>. Take your time!
+                </p>
+                
+                <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-2xl mb-6 flex justify-around text-center">
+                  <div>
+                    <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Question</div>
+                    <div className="text-sm font-black text-slate-900 dark:text-white">{currentQuestionIndex + 1} / {quiz.questions.length}</div>
+                  </div>
+                  <div className="w-px bg-slate-200 dark:bg-slate-700" />
+                  <div>
+                    <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Time Elapsed</div>
+                    <div className="text-sm font-black text-blue-600 dark:text-blue-400 font-mono">{formatTime(timer)}</div>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <button 
+                    onClick={() => setIsPaused(false)}
+                    className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg shadow-amber-500/25 active:scale-95 transition-all flex items-center justify-center gap-2"
+                  >
+                    <Play size={16} fill="currentColor" /> Resume Test
+                  </button>
+                  {onSaveAndExit && (
+                    <button 
+                      onClick={() => onSaveAndExit({ quiz, quizConfig: quizConfig || {mode:'PRACTICE',positiveMarks:1,negativeMarks:0.25,timePerQuestion:0,testDurationMinutes:0}, currentQuestionIndex, userAnswers, timer })}
+                      className="w-full py-3 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-black text-[10px] uppercase tracking-wider rounded-xl hover:bg-slate-200 transition-all flex items-center justify-center gap-2"
+                    >
+                      <LogOut size={14} /> Save & Exit for Later
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* STICKY TOP ROW: Circles on Left, Font (A- A A+) & Language (EN HI Both) on Right */}
+          <div className="sticky top-0 z-30 bg-[#fcfdfe]/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-3 py-1.5 shadow-2xs mb-1">
+            <div className="w-full max-w-2xl mx-auto flex items-center justify-between gap-1.5">
+              {/* Question Circles Horizontal Row */}
+              <div 
+                className="flex items-center gap-1.5 overflow-x-auto py-0.5 flex-1 flex-nowrap scroll-smooth no-scrollbar"
+                style={{
+                  msOverflowStyle: 'none',
+                  scrollbarWidth: 'none',
+                  WebkitOverflowScrolling: 'touch'
+                }}
+              >
+                {currentQuiz.questions.map((_, i) => {
+                  const status = getQuestionStatus(i);
+                  const isActive = i === currentQuestionIndex;
+                  
+                  let circleStyle = "";
+                  if (isActive) {
+                    if (status === 'correct') {
+                      circleStyle = "bg-emerald-500 text-white ring-2 ring-emerald-500/40 font-black border border-emerald-600";
+                    } else if (status === 'incorrect') {
+                      circleStyle = "bg-rose-500 text-white ring-2 ring-rose-500/40 font-black border border-rose-600";
+                    } else if (status === 'answered') {
+                      circleStyle = "bg-emerald-600 text-white ring-2 ring-emerald-600/40 font-black border border-emerald-700";
+                    } else if (status === 'skipped') {
+                      circleStyle = "bg-amber-400/80 text-white ring-2 ring-amber-400/40 font-bold border border-amber-500 opacity-90 shadow-2xs";
+                    } else {
+                      circleStyle = "bg-blue-600 text-white ring-2 ring-blue-500/40 font-black border border-blue-700";
+                    }
+                  } else {
+                    if (status === 'correct') {
+                      circleStyle = "bg-emerald-500 text-white hover:bg-emerald-600";
+                    } else if (status === 'incorrect') {
+                      circleStyle = "bg-rose-500 text-white hover:bg-rose-600";
+                    } else if (status === 'answered') {
+                      circleStyle = "bg-emerald-600 text-white hover:bg-emerald-700";
+                    } else if (status === 'skipped') {
+                      circleStyle = "bg-amber-100/90 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-dashed border-amber-300 dark:border-amber-800 font-bold opacity-80 hover:opacity-100";
+                    } else {
+                      circleStyle = "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700/60";
+                    }
+                  }
+
+                  return (
+                    <button
+                      key={i}
+                      id={`circle-nav-${i}`}
+                      onClick={() => {
+                        setSlideDirection(i >= currentQuestionIndex ? 1 : -1);
+                        setSelectedOption(null);
+                        setShowFeedback(false);
+                        setCurrentQuestionIndex(i);
+                      }}
+                      className={`w-7 h-7 text-[11px] rounded-full flex items-center justify-center font-extrabold transition-all active:scale-95 shrink-0 ${circleStyle}`}
+                    >
+                      {i + 1}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* End of line controls: Font size (A- A A+) & Language (EN HI Both) */}
+              <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-slate-200 dark:border-slate-800">
+                {/* Font Size Pill: Only A-, A, A+ */}
+                <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800/90 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700/80">
+                  <button
+                    type="button"
+                    onClick={() => changeFontSize(-2)}
+                    className="px-1 py-0.5 rounded text-[10px] font-black text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    title="Small Text (A-)"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetFontSize}
+                    className={`px-1 py-0.5 rounded text-[10px] font-black cursor-pointer ${quizFontSize === 14 ? 'bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-400'}`}
+                    title="Reset Font Size (A)"
+                  >
+                    A
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => changeFontSize(2)}
+                    className="px-1 py-0.5 rounded text-[10px] font-black text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    title="Large Text (A+)"
+                  >
+                    A+
+                  </button>
+                </div>
+
+                {/* Language Selector: EN / HI / Both - Compact, fits inside screen */}
+                <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800/90 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700/80">
+                  <button
+                    type="button"
+                    onClick={() => handleSetDisplayLang('en')}
+                    className={`px-1 py-0.5 rounded text-[9.5px] font-black uppercase transition-all ${
+                      quizDisplayLang === 'en'
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                    title="English"
+                  >
+                    EN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetDisplayLang('hi')}
+                    className={`px-1 py-0.5 rounded text-[9.5px] font-black uppercase transition-all ${
+                      quizDisplayLang === 'hi'
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                    title="Hindi (हिंदी)"
+                  >
+                    HI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetDisplayLang('both')}
+                    className={`px-1 py-0.5 rounded text-[9.5px] font-black uppercase transition-all ${
+                      quizDisplayLang === 'both'
+                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                    title="Bilingual (Both)"
+                  >
+                    Both
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* NEW CONTROL ROW BELOW CIRCLE ROW: Save, Report, & Per-Question Time */}
+          {currentQuestion && (
+            <div className="w-full max-w-2xl mx-auto px-3 sm:px-0 py-1 flex items-center justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">
+              <div className="flex items-center gap-1.5">
+                <button 
+                  type="button"
+                  onClick={() => onSaveQuestion({ quizTitle: quiz.title, question: currentQuestion })} 
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border transition-all text-[11px] font-extrabold cursor-pointer active:scale-95 ${
+                    savedIds.has(currentQuestion.id) 
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-2xs' 
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-750'
+                  }`}
+                  title="Save / Bookmark Question"
+                >
+                  <Bookmark size={12} fill={savedIds.has(currentQuestion.id) ? "currentColor" : "none"} />
+                  <span>{savedIds.has(currentQuestion.id) ? 'Saved' : 'Save Question'}</span>
+                </button>
+
+                <button 
+                  type="button"
+                  onClick={() => setShowReportModal(true)} 
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-all text-[11px] font-extrabold cursor-pointer active:scale-95"
+                  title="Report Error or Wrong Answer Key"
+                >
+                  <AlertTriangle size={12} />
+                  <span>Report Issue</span>
+                </button>
+              </div>
+
+              {/* Per-Question Time Span Display */}
+              <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60 text-slate-700 dark:text-slate-300 text-[9.5px] font-mono font-bold shrink-0">
+                <Clock size={10.5} className="text-blue-500 animate-pulse" />
+                <span className="text-blue-600 dark:text-blue-400">{formatTime(questionTimes[currentQuestionIndex] || 0)}</span>
+              </div>
+            </div>
+          )}
+
+          <AnimatePresence mode="popLayout" custom={slideDirection}>
+            <motion.div
+              key={currentQuestionIndex}
+              custom={slideDirection}
+              variants={{
+                enter: (direction: number) => ({
+                  x: direction > 0 ? "100%" : "-100%",
+                  opacity: 0.8,
+                }),
+                center: {
+                  x: "0%",
+                  opacity: 1,
+                },
+                exit: (direction: number) => ({
+                  x: direction > 0 ? "-100%" : "100%",
+                  opacity: 0.8,
+                }),
+              }}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              transition={{
+                x: { type: "spring", stiffness: 280, damping: 28 },
+                opacity: { duration: 0.2 },
+              }}
+              className="w-full max-w-2xl mx-auto px-4 sm:px-0 space-y-3"
+            >
+              {effectiveTimePerQ > 0 && questionTimer === 0 && (
+                 <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-2xl text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2 animate-in fade-in">
+                    <AlertCircle size={15} className="text-rose-600 shrink-0" />
+                    <span>Per-question time limit finished! Question locked.</span>
+                 </div>
+              )}
+
+              {/* Question Text with distinct background area and smart highlight */}
+              <div className="bg-blue-50/50 dark:bg-slate-900 border border-blue-100/60 dark:border-slate-850 px-3.5 sm:px-4 py-3 sm:py-3.5 rounded-xl shadow-3xs whitespace-pre-wrap break-words">
+                {renderQuestionStatement(getQuestionTextClass(), { fontSize: `${quizFontSize}px` })}
+              </div>
+
+              {/* Options list with 100% full round A, B, C, D circles */}
+              <div className="space-y-2 pt-0.5">
+                {currentQuestion.options.map((option, idx) => {
+                  const isSelected = selectedOption === idx;
+                  const isCorrect = idx === currentQuestion.correctAnswerIndex;
+                  let btnStyle = "bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-750 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100";
+                  let badgeStyle = "border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800 rounded-full";
+                  let badgeContent: React.ReactNode = String.fromCharCode(65 + idx);
+                  let trailingBadge = null;
+
+                  if (mode === 'PRACTICE' && showFeedback) {
+                    if (isCorrect) {
+                      btnStyle = "bg-emerald-600 border-emerald-600 text-white shadow-sm animate-quiz-success ring-2 ring-emerald-500/30 font-bold";
+                      badgeStyle = "bg-white text-emerald-600 border-white rounded-full";
+                      badgeContent = <Check size={14} className="stroke-[3]" />;
+                      trailingBadge = (
+                        <span className="px-2 py-0.5 rounded-md bg-white/20 text-white font-bold text-[9px] uppercase tracking-wider border border-white/30 ml-2">
+                          Correct
+                        </span>
+                      );
+                    } else if (isSelected) {
+                      btnStyle = "bg-rose-600 border-rose-600 text-white shadow-sm animate-quiz-shake ring-2 ring-rose-500/30 font-bold";
+                      badgeStyle = "bg-white text-rose-600 border-white rounded-full";
+                      badgeContent = <X size={14} className="stroke-[3]" />;
+                      trailingBadge = (
+                        <span className="px-2 py-0.5 rounded-md bg-white/20 text-white font-bold text-[9px] uppercase tracking-wider border border-white/30 ml-2">
+                          Wrong
+                        </span>
+                      );
+                    } else {
+                      btnStyle = "opacity-45 grayscale-[0.4] bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800";
+                    }
+                  } else if (isSelected) {
+                    btnStyle = "bg-blue-50 dark:bg-blue-900/30 border-blue-600 ring-1.5 ring-blue-500/30 text-blue-900 dark:text-blue-100 font-bold shadow-xs";
+                    badgeStyle = "bg-blue-600 border-blue-600 text-white rounded-full";
+                    trailingBadge = (
+                      <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[8px] font-black uppercase tracking-wider ml-1.5">Selected</span>
+                    );
+                  }
+
+                  return (
+                    <button 
+                      key={idx} 
+                      disabled={(mode === 'PRACTICE' && showFeedback) || (effectiveTimePerQ > 0 && questionTimer === 0)} 
+                      onClick={() => handleOptionClick(idx)} 
+                      className={`w-full text-left px-3.5 py-2.5 sm:py-3 rounded-xl border transition-all flex items-center min-h-[44px] sm:min-h-[48px] ${btnStyle}`}
+                    >
+                      {/* Option Badge: 100% full round circle */}
+                      <div className={`w-7 h-7 rounded-full border flex items-center justify-center mr-3 shrink-0 transition-all font-black text-xs ${badgeStyle}`}>
+                        {badgeContent}
+                      </div>
+                      <span className={`flex-1 leading-snug ${getOptionTextClass()}`} style={{ fontSize: `${quizFontSize}px` }}>{renderOptionLabel(idx, option)}</span>
+                      {trailingBadge}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {mode === 'PRACTICE' && showFeedback && (
+                <DecoratedExplanation 
+                  explanation={getActiveExplanation()} 
+                  onAskAi={() => setShowAiModal(true)}
+                  fontSize={quizFontSize}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </div>
 
       {/* Navigation Palette Drawer */}
       {showPalette && (
@@ -1103,34 +2110,47 @@ const Quiz: React.FC<QuizProps> = ({
       )}
 
       {/* Bottom Footer Action Controls */}
-      <div className="bg-white dark:bg-slate-900 border-t border-slate-200/80 dark:border-slate-800 px-4 py-4 shadow-lg">
-        <div className="max-w-md mx-auto flex items-center justify-between gap-3">
+      <div className="bg-white dark:bg-slate-900 border-t border-slate-200/80 dark:border-slate-800 px-4 py-3 shadow-lg">
+        <div className="max-w-md mx-auto flex items-center justify-between gap-2">
           <button 
             onClick={handlePrevious} 
             disabled={currentQuestionIndex === 0 || isFetchingNext}
-            className={`flex items-center gap-1.5 px-4 py-3 rounded-2xl font-extrabold text-xs uppercase tracking-wider transition-all active:scale-95
-              ${(currentQuestionIndex === 0 || isFetchingNext) ? 'opacity-0 pointer-events-none' : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800'}
+            className={`flex items-center gap-1.5 px-4 py-3 rounded-xl font-extrabold text-xs uppercase tracking-wider transition-all active:scale-95
+              ${(currentQuestionIndex === 0 || isFetchingNext) ? 'opacity-0 pointer-events-none' : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700'}
             `}
           >
             <ChevronLeft size={16} /> Prev
           </button>
 
+          {isCurrentQuestionAnswered && (
+            <button 
+              type="button"
+              onClick={handleReAttemptQuestion}
+              className="flex items-center gap-1.5 px-3.5 py-3 rounded-xl font-bold text-xs bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60 active:scale-95 transition-all shrink-0 cursor-pointer shadow-2xs"
+              title="Clear response and re-attempt question"
+            >
+              <RotateCcw size={13} />
+              <span>Re-attempt</span>
+            </button>
+          )}
+
           <div className="flex gap-2 flex-1 justify-end">
              <button 
                onClick={handleNext}
                disabled={isFetchingNext}
-               className="w-full sm:w-auto px-6 py-3 bg-blue-600 text-white rounded-2xl font-extrabold text-xs uppercase tracking-wider shadow-md shadow-blue-500/20 hover:bg-blue-700 active:scale-95 transition-all flex items-center gap-2 min-w-[130px] justify-center"
+               className="w-full sm:w-auto px-6 py-3 bg-blue-600 text-white rounded-xl font-black text-xs uppercase tracking-wider shadow-lg shadow-blue-500/25 hover:bg-blue-700 active:scale-95 transition-all flex items-center gap-1.5 min-w-[130px] justify-center"
              >
                 {isFetchingNext ? (
                   <Loader2 size={16} className="animate-spin" />
                 ) : (
                   <>
-                   {currentQuestionIndex === quiz.questions.length - 1 && !quiz.isInfinite ? (mode === 'TEST' ? "Submit Test" : "Finish") : "Next"} <ChevronRight size={16} />
+                   {currentQuestionIndex === quiz.questions.length - 1 && !quiz.isInfinite ? (mode === 'TEST' ? "Submit Test" : "Finish") : "Next Question"} <ChevronRight size={16} />
                   </>
                 )}
              </button>
           </div>
         </div>
+      </div>
       </div>
 
       {/* Final Submit Confirmation Modal */}
@@ -1333,6 +2353,89 @@ const Quiz: React.FC<QuizProps> = ({
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[300] bg-slate-900 text-white border-2 border-black px-4 py-2.5 rounded-2xl shadow-2xl text-xs font-bold flex items-center gap-2 animate-in slide-in-from-top duration-300">
           <CheckCircle2 size={16} className="text-emerald-400" />
           <span>{reportToast}</span>
+        </div>
+      )}
+
+      {/* Question Paper Modal for Desktop/Mobile */}
+      {showQuestionPaperModal && (
+        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-4xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-900 dark:bg-slate-950 text-white">
+              <div>
+                <h3 className="font-bold text-sm">Question Paper</h3>
+                <p className="text-xs text-slate-300 truncate">{quiz.title}</p>
+              </div>
+              <button
+                onClick={() => setShowQuestionPaperModal(false)}
+                className="p-1.5 rounded-lg hover:bg-white/20 text-white transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              {quiz.questions.map((q, idx) => {
+                const isCurrent = idx === currentQuestionIndex;
+                const status = getQuestionStatus(idx);
+                return (
+                  <div
+                    key={idx}
+                    onClick={() => {
+                      setCurrentQuestionIndex(idx);
+                      setSelectedOption(null);
+                      setShowFeedback(false);
+                      setShowQuestionPaperModal(false);
+                    }}
+                    className={`p-4 rounded-xl border transition-all cursor-pointer hover:border-cyan-500 ${
+                      isCurrent
+                        ? 'border-cyan-500 bg-cyan-50/40 dark:bg-cyan-950/20 shadow-xs'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="font-bold text-xs text-[#0369a1] dark:text-cyan-300">
+                        Question No. {idx + 1}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        status === 'correct' ? 'bg-emerald-100 text-emerald-800' :
+                        status === 'incorrect' ? 'bg-rose-100 text-rose-800' :
+                        status === 'answered' ? 'bg-emerald-100 text-emerald-800' :
+                        status === 'skipped' ? 'bg-amber-100 text-amber-800' :
+                        'bg-slate-100 text-slate-600'
+                      }`}>
+                        {status}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-900 dark:text-white font-medium mb-3">
+                      {q.question}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {q.options.map((opt, oIdx) => (
+                        <div
+                          key={oIdx}
+                          className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/60 text-slate-700 dark:text-slate-300 flex items-center gap-2"
+                        >
+                          <span className="font-bold text-[10px] text-slate-400">
+                            {String.fromCharCode(65 + oIdx)}.
+                          </span>
+                          <span>{opt}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 flex justify-end bg-slate-50 dark:bg-slate-900">
+              <button
+                onClick={() => setShowQuestionPaperModal(false)}
+                className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

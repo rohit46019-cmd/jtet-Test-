@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { extractTextFromPDF } from './services/pdfService';
 import { generateQuizFromText, generateQuizFromPrompt, generateSingleQuestion, generateBatchQuestions, setUserApiKeys, verifyGeminiApiKey, KeyVerificationResult } from './services/geminiService';
 import { AppState, TabState, Quiz as QuizType, UserAnswer, StoredQuiz, BookmarkedQuestion, Category, QuizConfig, SavedQuizSession, formatDuration } from './types';
@@ -15,24 +16,28 @@ import { googleDriveService } from './services/googleDriveService';
 import { phoneStorageService } from './services/phoneStorageService';
 import { PhoneStorageModal } from './components/PhoneStorageModal';
 import { AiAuditModal } from './components/AiAuditModal';
+import { AiTranslateModal } from './components/AiTranslateModal';
 import { AiExplainModal } from './components/AiExplainModal';
 import { TestSummary } from './components/TestSummary';
 import { TestSolutionsPage } from './components/TestSolutionsPage';
-import { auditAndFixQuizQuestions } from './services/geminiService';
+import { auditAndFixQuizQuestions, translateQuizWithAi } from './services/geminiService';
 import { quizSessionService } from './services/quizSessionService';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence } from 'motion/react';
 import { 
-  Trophy, RefreshCcw, BookOpen, Trash2, Home, LayoutGrid, Bookmark, 
+  Trophy, RefreshCcw, BookOpen, Trash2, Home, LayoutGrid, Bookmark, BookmarkCheck,
   Sparkles, Smartphone, Star, Zap, CheckCircle2, XCircle, X, 
   MessageSquare, ArrowRight, Sun, Moon, Maximize, Play, Settings, 
   ShieldCheck, Dna, Info, ChevronDown, ChevronUp, AlertCircle, Maximize2,
   ClipboardList, FileType, Send, Code, Brackets, Shield, Menu, Edit2, Download, MoreVertical, FolderPlus, Folder, Tag, Layers, LogOut, Globe, Plus,
   Cloud, HardDrive, CloudUpload, CloudDownload, Database, Save, Timer, RotateCcw, Brain, CheckSquare,
-  Search, Loader2, ExternalLink, Check, AlertTriangle, Upload
+  Square, ArrowUp, ArrowDown, CheckCheck, MoveRight, ListFilter, ArrowUpDown,
+  Search, Loader2, ExternalLink, Check, AlertTriangle, Upload,
+  Wifi, WifiOff, Languages
 } from 'lucide-react';
 import { getTopicThumbnail, TopicImage } from './lib/thumbnailHelper';
 import { UserProfileSettings } from './components/UserProfileSettings';
 import { MongoDbModal } from './components/MongoDbModal';
+import { DesktopSidebar } from './components/DesktopSidebar';
 import { testFirestoreConnection } from './lib/firebase';
 
 const App: React.FC = () => {
@@ -52,17 +57,63 @@ const App: React.FC = () => {
   const [showStoragePromptBanner, setShowStoragePromptBanner] = useState(false);
   const [storagePermissionGranted, setStoragePermissionGranted] = useState(phoneStorageService.getPermissionStatus() === 'granted');
   
-  // AI Audit and AI Explanation Modals
+  // AI Audit, Translate and AI Explanation Modals
   const [auditTargetQuiz, setAuditTargetQuiz] = useState<QuizType | null>(null);
   const [showAiAuditModal, setShowAiAuditModal] = useState(false);
+  const [translateTargetQuiz, setTranslateTargetQuiz] = useState<QuizType | StoredQuiz | null>(null);
+  const [showAiTranslateModal, setShowAiTranslateModal] = useState(false);
   const [explainModalQuestion, setExplainModalQuestion] = useState<any | null>(null);
   const [explainModalUserSelected, setExplainModalUserSelected] = useState<number | null | undefined>(null);
   const [showAiExplainModal, setShowAiExplainModal] = useState(false);
   const [isAuditingPastedJson, setIsAuditingPastedJson] = useState(false);
 
-  const [library, setLibrary] = useState<StoredQuiz[]>([]);
-  const [bookmarks, setBookmarks] = useState<BookmarkedQuestion[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
+  const [library, setLibrary] = useState<StoredQuiz[]>(() => {
+    try {
+      const saved = localStorage.getItem('qf_lib_v4');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+  const [bookmarks, setBookmarks] = useState<BookmarkedQuestion[]>(() => {
+    try {
+      const saved = localStorage.getItem('qf_bookmarks_v4');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+  const [categories, setCategories] = useState<Category[]>(() => {
+    try {
+      const saved = localStorage.getItem('qf_categories');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((c: any) => 
+            !c.id?.startsWith('cat_gk') && !c.id?.startsWith('sub_gk_') && 
+            !c.id?.startsWith('cat_sci') && !c.id?.startsWith('sub_sci_') && 
+            !c.id?.startsWith('cat_apt') && !c.id?.startsWith('sub_apt_') && 
+            !c.id?.startsWith('cat_exam') && !c.id?.startsWith('sub_exam_') &&
+            !c.id?.startsWith('cat_178922515')
+          );
+        }
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+  const [isOnline, setIsOnline] = useState<boolean>(() => {
+    return typeof navigator !== 'undefined' ? navigator.onLine : true;
+  });
   const [scanInfo, setScanInfo] = useState<{ pages: number, words: number } | null>(null);
   
   const [showDetailedSolutions, setShowDetailedSolutions] = useState(false);
@@ -89,6 +140,7 @@ const App: React.FC = () => {
   const [testingKeyIndex, setTestingKeyIndex] = useState<number | null>(null);
   const [keyStatusMap, setKeyStatusMap] = useState<Record<number, KeyVerificationResult>>({});
   const [aiPrompt, setAiPrompt] = useState('');
+  const [aiQuestionCount, setAiQuestionCount] = useState<number>(10);
   const [pdfQuestionCount, setPdfQuestionCount] = useState(20);
   const [showPasteArea, setShowPasteArea] = useState(false);
 
@@ -118,11 +170,29 @@ const App: React.FC = () => {
   const [adminSubCategoryId, setAdminSubCategoryId] = useState('');
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
 
-  // User folder creation states
+  // User folder creation, edit & management states
   const [showCreateFolderModal, setShowCreateFolderModal] = useState(false);
   const [newFolderParentId, setNewFolderParentId] = useState<string>('');
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderIcon, setNewFolderIcon] = useState('📁');
+  const [folderToEdit, setFolderToEdit] = useState<Category | null>(null);
+  const [editFolderName, setEditFolderName] = useState('');
+  const [editFolderIcon, setEditFolderIcon] = useState('📁');
+  const [folderToDelete, setFolderToDelete] = useState<Category | null>(null);
+  const [activeFolderMenuId, setActiveFolderMenuId] = useState<string | null>(null);
+  const [showAddQuizzesToFolderModal, setShowAddQuizzesToFolderModal] = useState(false);
+  const [selectedQuizIdsToAdd, setSelectedQuizIdsToAdd] = useState<string[]>([]);
+
+  // Multi-select & Bulk Move states
+  const [isBulkSelectMode, setIsBulkSelectMode] = useState(false);
+  const [selectedQuizIds, setSelectedQuizIds] = useState<string[]>([]);
+  const [showBulkMoveModal, setShowBulkMoveModal] = useState(false);
+  const [bulkMoveTargetCatId, setBulkMoveTargetCatId] = useState('');
+  const [bulkMoveTargetSubCatId, setBulkMoveTargetSubCatId] = useState('');
+
+  // Position change modal states
+  const [positionTargetQuiz, setPositionTargetQuiz] = useState<StoredQuiz | null>(null);
+  const [positionInputValue, setPositionInputValue] = useState<number>(1);
 
   const [pendingQuizToStart, setPendingQuizToStart] = useState<QuizType | null>(null);
   const [resumeModalSession, setResumeModalSession] = useState<SavedQuizSession | null>(null);
@@ -153,6 +223,26 @@ const App: React.FC = () => {
     };
     window.addEventListener('open-detailed-solutions', handleOpenDetailedSolutions);
     return () => window.removeEventListener('open-detailed-solutions', handleOpenDetailedSolutions);
+  }, []);
+
+  // --- ONLINE / OFFLINE CONNECTIVITY LISTENER ---
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      fetchQuizzes();
+      fetchCategories();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
   }, []);
 
   // --- GOOGLE DRIVE & PERSISTENCE HELPERS ---
@@ -581,6 +671,106 @@ const App: React.FC = () => {
     }
   };
 
+  const handleUpdateFolder = async () => {
+    if (!folderToEdit || !editFolderName.trim()) return;
+    const folderId = folderToEdit.id;
+    const updatedName = editFolderName.trim();
+    const updatedIcon = editFolderIcon || folderToEdit.icon || '📁';
+    try {
+      const updatedCats = categories.map(c => c.id === folderId ? { ...c, name: updatedName, icon: updatedIcon } : c);
+      setCategories(updatedCats);
+      localStorage.setItem('qf_categories', JSON.stringify(updatedCats));
+
+      await fetch(`/api/categories/${folderId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: updatedName, icon: updatedIcon })
+      });
+
+      setSuccessMessage(`✓ Folder renamed to "${updatedName}"`);
+      setTimeout(() => setSuccessMessage(null), 3000);
+      setFolderToEdit(null);
+    } catch (e) {
+      console.error("Failed to update folder:", e);
+    }
+  };
+
+  const handleDeleteFolder = async (folderId: string) => {
+    try {
+      const target = categories.find(c => c.id === folderId);
+      
+      const getAllDescendantsLocally = (parentId: string): string[] => {
+        const children = categories.filter(c => c.parentId === parentId).map(c => c.id);
+        let descendants = [...children];
+        for (const childId of children) {
+          descendants = descendants.concat(getAllDescendantsLocally(childId));
+        }
+        return descendants;
+      };
+
+      const allFolderIds = Array.from(new Set([folderId, ...getAllDescendantsLocally(folderId)]));
+
+      const updatedCats = categories.filter(c => !allFolderIds.includes(c.id));
+      setCategories(updatedCats);
+      localStorage.setItem('qf_categories', JSON.stringify(updatedCats));
+      phoneStorageService.saveItem('qf_categories', updatedCats);
+
+      // Permanently remove quizzes belonging to this folder/subfolders from state & local storage
+      const updatedLib = library.filter(q => 
+        (!q.categoryId || !allFolderIds.includes(q.categoryId)) &&
+        (!q.subCategoryId || !allFolderIds.includes(q.subCategoryId))
+      );
+      setLibrary(updatedLib);
+      localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
+      phoneStorageService.saveItem('qf_lib_v4', updatedLib);
+
+      // Permanently delete folder and all tests inside from MongoDB backend
+      await fetch(`/api/categories/${folderId}`, { method: 'DELETE' });
+
+      // If active filter was this folder or subfolder, reset to ALL
+      if (allFolderIds.includes(selectedCategoryFilter) || allFolderIds.includes(selectedSubCategoryFilter)) {
+        setSelectedCategoryFilter('ALL');
+        setSelectedSubCategoryFilter('ALL');
+      }
+
+      setSuccessMessage(`✓ Folder "${target?.name || 'Folder'}" & all tests inside permanently deleted!`);
+      setTimeout(() => setSuccessMessage(null), 3500);
+      setFolderToDelete(null);
+      setActiveFolderMenuId(null);
+    } catch (e) {
+      console.error("Failed to delete folder:", e);
+    }
+  };
+
+  const handleAddQuizzesToFolder = (targetFolderId: string, quizIds: string[]) => {
+    if (!targetFolderId || quizIds.length === 0) return;
+    const targetFolder = categories.find(c => c.id === targetFolderId);
+    const isSub = Boolean(targetFolder?.parentId);
+    const catId = isSub ? (targetFolder?.parentId || targetFolderId) : targetFolderId;
+    const subCatId = isSub ? targetFolderId : null;
+
+    const updatedLib = library.map(q => {
+      if (quizIds.includes(q.id)) {
+        return { ...q, categoryId: catId, subCategoryId: subCatId };
+      }
+      return q;
+    });
+    setLibrary(updatedLib);
+    localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
+
+    // Sync to MongoDB in background
+    fetch('/api/mongodb/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ quizzes: updatedLib })
+    }).catch(e => console.warn("Add quizzes to folder sync:", e));
+
+    setSuccessMessage(`✓ Moved ${quizIds.length} ${quizIds.length === 1 ? 'quiz' : 'quizzes'} into "${targetFolder?.name}"`);
+    setTimeout(() => setSuccessMessage(null), 3500);
+    setSelectedQuizIdsToAdd([]);
+    setShowAddQuizzesToFolderModal(false);
+  };
+
   const navigateTo = (newTab: TabState, newState: AppState = 'IDLE') => {
     window.history.pushState({ tab: newTab, appState: newState }, "");
     setTab(newTab);
@@ -799,6 +989,9 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    // 0. Automatically request and activate persistent phone storage for offline use
+    phoneStorageService.requestPermission().catch(() => {});
+
     // 1. Immediate Local Load (for low internet/offline speed)
     const savedLib = localStorage.getItem('qf_lib_v4');
     const savedCats = localStorage.getItem('qf_categories');
@@ -808,8 +1001,11 @@ const App: React.FC = () => {
 
     if (savedLib) {
       try {
-        localQuizzes = JSON.parse(savedLib);
+        const parsed = JSON.parse(savedLib);
+        localQuizzes = deduplicateLibrary(parsed);
         setLibrary(localQuizzes);
+        localStorage.setItem('qf_lib_v4', JSON.stringify(localQuizzes));
+        phoneStorageService.saveItem('qf_lib_v4', localQuizzes);
       } catch (e) {}
     }
     if (savedCats) {
@@ -866,8 +1062,15 @@ const App: React.FC = () => {
       const res = await fetch('/api/categories');
       if (res.ok) {
         const dbCats = await res.json();
-        setCategories(dbCats);
-        localStorage.setItem('qf_categories', JSON.stringify(dbCats));
+        const userCats = Array.isArray(dbCats) ? dbCats.filter((c: any) => 
+          !c.id?.startsWith('cat_gk') && !c.id?.startsWith('sub_gk_') && 
+          !c.id?.startsWith('cat_sci') && !c.id?.startsWith('sub_sci_') && 
+          !c.id?.startsWith('cat_apt') && !c.id?.startsWith('sub_apt_') && 
+          !c.id?.startsWith('cat_exam') && !c.id?.startsWith('sub_exam_') &&
+          !c.id?.startsWith('cat_178922515')
+        ) : [];
+        setCategories(userCats);
+        localStorage.setItem('qf_categories', JSON.stringify(userCats));
       }
     } catch (e) {
       console.warn("Categories fetch failed, using local cache", e);
@@ -940,25 +1143,123 @@ const App: React.FC = () => {
     }
   };
 
+  // Client-side deduplication utility to ensure no duplicate quizzes in state or storage
+  const deduplicateLibrary = (quizzes: StoredQuiz[]): StoredQuiz[] => {
+    if (!Array.isArray(quizzes)) return [];
+    const seenIds = new Set<string>();
+    const seenFingerprints = new Set<string>();
+    const result: StoredQuiz[] = [];
+
+    for (const q of quizzes) {
+      if (!q) continue;
+      const id = (q.id || '').toString().trim();
+      if (!id || seenIds.has(id)) continue;
+
+      const titleNorm = (q.title || '').toString().trim().toLowerCase();
+      const qCount = Array.isArray(q.questions) ? q.questions.length : 0;
+      const firstQText = (Array.isArray(q.questions) && q.questions[0]?.question)
+        ? q.questions[0].question.toString().trim().toLowerCase().slice(0, 50)
+        : '';
+      const fingerprint = `${titleNorm}___${qCount}___${firstQText}`;
+
+      if (fingerprint && fingerprint !== '___0___' && seenFingerprints.has(fingerprint)) {
+        continue;
+      }
+
+      seenIds.add(id);
+      if (fingerprint && fingerprint !== '___0___') seenFingerprints.add(fingerprint);
+      result.push(q);
+    }
+    return result;
+  };
+
   const fetchQuizzes = async () => {
     try {
       const res = await fetch('/api/quizzes');
       if (res.ok) {
         const dbQuizzes = await res.json();
-        // Update local storage with latest cloud data
-        localStorage.setItem('qf_lib_v4', JSON.stringify(dbQuizzes));
-        setLibrary(dbQuizzes);
+        const cleanQuizzes = deduplicateLibrary(dbQuizzes);
+        // Persist deduplicated list to phone storage & localStorage
+        localStorage.setItem('qf_lib_v4', JSON.stringify(cleanQuizzes));
+        phoneStorageService.saveItem('qf_lib_v4', cleanQuizzes);
+        setLibrary(cleanQuizzes);
       }
     } catch (e) {
-      console.warn("Quizzes fetch failed, using local cache", e);
+      console.warn("Quizzes fetch failed, using local phone storage cache", e);
       const savedLib = localStorage.getItem('qf_lib_v4');
-      if (savedLib) setLibrary(JSON.parse(savedLib));
+      if (savedLib) {
+        const cleanQuizzes = deduplicateLibrary(JSON.parse(savedLib));
+        setLibrary(cleanQuizzes);
+      }
     }
   };
 
-  const saveToLibrary = async (newQuiz: QuizType) => {
+  const ensureAiFolder = async (currentCats: Category[]): Promise<{ aiFolder: Category; allCats: Category[] }> => {
+    let existing = currentCats.find(c =>
+      c.id === 'cat_ai_quizzes' ||
+      (c.name && (c.name.trim().toLowerCase() === 'ai quiz' || c.name.trim().toLowerCase() === 'ai quizzes'))
+    );
+    if (existing) {
+      return { aiFolder: existing, allCats: currentCats };
+    }
+    const newAiFolder: Category = {
+      id: 'cat_ai_quizzes',
+      name: 'AI Quiz',
+      parentId: null,
+      icon: '🤖',
+      createdAt: Date.now()
+    };
+    const allCats = [newAiFolder, ...currentCats];
+    setCategories(allCats);
+    localStorage.setItem('qf_categories', JSON.stringify(allCats));
+
+    try {
+      await fetch('/api/categories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newAiFolder)
+      });
+    } catch (e) {
+      console.warn("Could not sync AI Quiz folder to MongoDB:", e);
+    }
+    return { aiFolder: newAiFolder, allCats };
+  };
+
+  const saveToLibrary = async (newQuiz: QuizType, isAi: boolean = false) => {
     try {
       setAppState('PROCESSING_PDF');
+
+      // If imported/uploaded quiz is not bilingual, auto translate to Hindi with AI
+      if (newQuiz.questions && newQuiz.questions.length > 0) {
+        const needsTranslation = newQuiz.questions.some(
+          (q: any) => !q.questionHindi || !q.optionsHindi || q.optionsHindi.length === 0
+        );
+        if (needsTranslation && isOnline) {
+          try {
+            const translatedQuestions = await translateQuizWithAi(newQuiz.questions, 'Hindi');
+            if (translatedQuestions && translatedQuestions.length > 0) {
+              newQuiz = {
+                ...newQuiz,
+                questions: translatedQuestions,
+                language: 'Bilingual (Hindi/English)',
+                lastTranslatedAt: Date.now()
+              };
+            }
+          } catch (trErr) {
+            console.warn("Auto AI translation skipped for import:", trErr);
+          }
+        }
+      }
+
+      // If quiz is AI generated or isAi is set, route to "AI Quiz" folder
+      if (isAi || newQuiz.isAiGenerated) {
+        newQuiz.isAiGenerated = true;
+        if (!newQuiz.categoryId) {
+          const { aiFolder } = await ensureAiFolder(categories);
+          newQuiz.categoryId = aiFolder.id;
+        }
+      }
+
       if (isAdmin && adminCategoryId) {
         newQuiz.categoryId = adminCategoryId;
         if (adminSubCategoryId) newQuiz.subCategoryId = adminSubCategoryId;
@@ -966,17 +1267,35 @@ const App: React.FC = () => {
       }
       
       const quizId = newQuiz.id || crypto.randomUUID();
-      const localStoredQuiz: StoredQuiz = { ...newQuiz, id: quizId, createdAt: Date.now() };
+      const localStoredQuiz: StoredQuiz = {
+        ...newQuiz,
+        id: quizId,
+        createdAt: newQuiz.createdAt || Date.now(),
+        order: 0
+      };
 
-      // Save locally immediately
-      const savedLib = localStorage.getItem('qf_lib_v4');
-      const lib = savedLib ? JSON.parse(savedLib) : [];
-      const filteredLib = lib.filter((q: StoredQuiz) => q.id !== quizId);
-      const updatedLib = [localStoredQuiz, ...filteredLib].slice(0, 100);
-      localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
-      setLibrary(updatedLib);
+      // 1. Immediately save to local phone storage & deduplicate
+      setLibrary(prev => {
+        const withoutDuplicates = prev.filter(q => {
+          if (q.id === quizId) return false;
+          if (
+            newQuiz.title &&
+            q.title?.trim().toLowerCase() === newQuiz.title.trim().toLowerCase() &&
+            Array.isArray(q.questions) &&
+            Array.isArray(newQuiz.questions) &&
+            q.questions.length === newQuiz.questions.length
+          ) {
+            return false;
+          }
+          return true;
+        });
+        const nextLib = deduplicateLibrary([localStoredQuiz, ...withoutDuplicates]);
+        localStorage.setItem('qf_lib_v4', JSON.stringify(nextLib));
+        phoneStorageService.saveItem('qf_lib_v4', nextLib);
+        return nextLib;
+      });
 
-      // Upload to MongoDB backend via both endpoints to guarantee persistence
+      // 2. Post ONLY ONCE to /api/quizzes (NOT to /api/upload to avoid double add)
       try {
         const res = await fetch('/api/quizzes', {
           method: 'POST',
@@ -984,46 +1303,199 @@ const App: React.FC = () => {
           body: JSON.stringify(localStoredQuiz)
         });
 
-        // Also push to upload collection
-        await fetch('/api/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: `${newQuiz.title || 'quiz'}.json`,
-            fileType: 'application/json',
-            quizData: localStoredQuiz,
-            categoryId: newQuiz.categoryId,
-            subCategoryId: newQuiz.subCategoryId
-          })
-        }).catch(() => {});
-
         if (res.ok) {
           const savedDoc = await res.json();
-          const currentLib = localStorage.getItem('qf_lib_v4');
-          const curLibArr = currentLib ? JSON.parse(currentLib) : [];
-          const filt = curLibArr.filter((q: StoredQuiz) => q.id !== savedDoc.id);
-          const finalUpd = [savedDoc, ...filt].slice(0, 100);
-          localStorage.setItem('qf_lib_v4', JSON.stringify(finalUpd));
-          setLibrary(finalUpd);
-          setSuccessMessage("✓ Test & File saved to MongoDB Database & Cloud Sync!");
-          setTimeout(() => setSuccessMessage(null), 5000);
+          setLibrary(prev => {
+            const nextLib = deduplicateLibrary(prev.map(q => q.id === quizId ? { ...q, ...savedDoc } : q));
+            localStorage.setItem('qf_lib_v4', JSON.stringify(nextLib));
+            phoneStorageService.saveItem('qf_lib_v4', nextLib);
+            return nextLib;
+          });
+          setSuccessMessage("✓ Test saved directly to Mobile Storage & MongoDB Cloud!");
+          setTimeout(() => setSuccessMessage(null), 4000);
           fetchMongoStatus();
         } else {
-          setSuccessMessage("✓ Test successfully uploaded & synced locally!");
-          setTimeout(() => setSuccessMessage(null), 5000);
+          setSuccessMessage("✓ Test saved securely in Mobile Device Storage!");
+          setTimeout(() => setSuccessMessage(null), 4000);
         }
       } catch (postErr) {
-        setSuccessMessage("✓ Test saved in local cache & pending database sync!");
-        setTimeout(() => setSuccessMessage(null), 5000);
+        setSuccessMessage("✓ Test saved in Mobile Offline Storage!");
+        setTimeout(() => setSuccessMessage(null), 4000);
       }
 
       setAppState('IDLE');
     } catch (e) {
       console.error("Error saving quiz to library", e);
       setAppState('IDLE');
-      setSuccessMessage("Quiz successfully uploaded!");
-      setTimeout(() => setSuccessMessage(null), 5000);
+      setSuccessMessage("✓ Quiz saved to Mobile Phone Storage!");
+      setTimeout(() => setSuccessMessage(null), 4000);
     }
+  };
+
+  // --- MULTI-SELECT & REORDERING HELPERS ---
+  const touchHoldTimerRef = useRef<{ [key: string]: NodeJS.Timeout }>({});
+
+  const handleQuizTouchStart = (quizId: string) => {
+    if (touchHoldTimerRef.current[quizId]) {
+      clearTimeout(touchHoldTimerRef.current[quizId]);
+    }
+    touchHoldTimerRef.current[quizId] = setTimeout(() => {
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+        try { navigator.vibrate(50); } catch (e) {}
+      }
+      setIsBulkSelectMode(true);
+      setSelectedQuizIds(prev => 
+        prev.includes(quizId) ? prev : [...prev, quizId]
+      );
+      setSuccessMessage("✓ Multi-Select activated after holding for 5 seconds! Tap tests to select or change rank.");
+      setTimeout(() => setSuccessMessage(null), 3000);
+    }, 5000);
+  };
+
+  const handleQuizTouchEnd = (quizId: string) => {
+    if (touchHoldTimerRef.current[quizId]) {
+      clearTimeout(touchHoldTimerRef.current[quizId]);
+      delete touchHoldTimerRef.current[quizId];
+    }
+  };
+
+  const toggleSelectQuiz = (id: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setSelectedQuizIds(prev => 
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleSelectAllQuizzes = (filteredIds: string[]) => {
+    if (selectedQuizIds.length === filteredIds.length) {
+      setSelectedQuizIds([]);
+    } else {
+      setSelectedQuizIds([...filteredIds]);
+    }
+  };
+
+  const handleBulkMoveQuizzes = async () => {
+    if (selectedQuizIds.length === 0) return;
+    const targetCatId = bulkMoveTargetCatId || '';
+    const targetSubCatId = bulkMoveTargetSubCatId || '';
+
+    // 1. Update state & phone storage immediately
+    setLibrary(prev => {
+      const updated = prev.map(q => {
+        if (selectedQuizIds.includes(q.id)) {
+          return {
+            ...q,
+            categoryId: targetCatId || undefined,
+            subCategoryId: targetSubCatId || undefined,
+            updatedAt: Date.now()
+          };
+        }
+        return q;
+      });
+      localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+      phoneStorageService.saveItem('qf_lib_v4', updated);
+      return updated;
+    });
+
+    // 2. Call backend bulk move
+    try {
+      await fetch('/api/quizzes/bulk-move', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quizIds: selectedQuizIds,
+          categoryId: targetCatId,
+          subCategoryId: targetSubCatId
+        })
+      });
+    } catch (err) {
+      console.warn('Backend bulk move error:', err);
+    }
+
+    const count = selectedQuizIds.length;
+    setSuccessMessage(`✓ Successfully moved ${count} quizzes to destination folder!`);
+    setTimeout(() => setSuccessMessage(null), 4000);
+    setSelectedQuizIds([]);
+    setShowBulkMoveModal(false);
+    setIsBulkSelectMode(false);
+  };
+
+  const handleBulkDeleteQuizzes = async () => {
+    if (selectedQuizIds.length === 0) return;
+    const count = selectedQuizIds.length;
+    const updated = library.filter(q => !selectedQuizIds.includes(q.id));
+    setLibrary(updated);
+    localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+    phoneStorageService.saveItem('qf_lib_v4', updated);
+
+    for (const id of selectedQuizIds) {
+      fetch(`/api/quizzes/${id}`, { method: 'DELETE' }).catch(() => {});
+    }
+
+    setSuccessMessage(`✓ Deleted ${count} quizzes from library!`);
+    setTimeout(() => setSuccessMessage(null), 4000);
+    setSelectedQuizIds([]);
+    setIsBulkSelectMode(false);
+  };
+
+  const moveQuizPosition = async (quizId: string, direction: 'UP' | 'DOWN', e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const currentIndex = library.findIndex(q => q.id === quizId);
+    if (currentIndex === -1) return;
+    const targetIndex = direction === 'UP' ? currentIndex - 1 : currentIndex + 1;
+    if (targetIndex < 0 || targetIndex >= library.length) return;
+
+    const newLib = [...library];
+    const [moved] = newLib.splice(currentIndex, 1);
+    newLib.splice(targetIndex, 0, moved);
+
+    const orderedLib = newLib.map((q, idx) => ({ ...q, order: idx }));
+    setLibrary(orderedLib);
+    localStorage.setItem('qf_lib_v4', JSON.stringify(orderedLib));
+    phoneStorageService.saveItem('qf_lib_v4', orderedLib);
+
+    try {
+      await fetch('/api/quizzes/reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderedQuizIds: orderedLib.map(q => q.id) })
+      });
+    } catch (err) {
+      console.warn('Reorder sync delayed:', err);
+    }
+  };
+
+  const setExactQuizPosition = async (quizId: string, new1BasedPosition: number) => {
+    const currentIndex = library.findIndex(q => q.id === quizId);
+    if (currentIndex === -1) return;
+    const targetIndex = Math.max(0, Math.min(library.length - 1, new1BasedPosition - 1));
+    if (currentIndex === targetIndex) {
+      setPositionTargetQuiz(null);
+      return;
+    }
+
+    const newLib = [...library];
+    const [moved] = newLib.splice(currentIndex, 1);
+    newLib.splice(targetIndex, 0, moved);
+
+    const orderedLib = newLib.map((q, idx) => ({ ...q, order: idx }));
+    setLibrary(orderedLib);
+    localStorage.setItem('qf_lib_v4', JSON.stringify(orderedLib));
+    phoneStorageService.saveItem('qf_lib_v4', orderedLib);
+
+    try {
+      await fetch('/api/quizzes/reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderedQuizIds: orderedLib.map(q => q.id) })
+      });
+    } catch (err) {
+      console.warn('Reorder sync delayed:', err);
+    }
+
+    setSuccessMessage(`✓ Quiz moved to position #${targetIndex + 1}!`);
+    setTimeout(() => setSuccessMessage(null), 3000);
+    setPositionTargetQuiz(null);
   };
 
   const handleUpdateQuiz = (updatedQuiz: StoredQuiz) => {
@@ -1066,35 +1538,66 @@ const App: React.FC = () => {
     // update local state and localStorage IMMEDIATELY for instant feedback
     const savedLib = localStorage.getItem('qf_lib_v4');
     if (savedLib) {
-      const lib = JSON.parse(savedLib);
-      const updated = lib.filter((q: StoredQuiz) => q.id !== id);
-      localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+      try {
+        const lib = JSON.parse(savedLib);
+        const updated = lib.filter((q: StoredQuiz) => q.id !== id);
+        localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+      } catch (e) {}
     }
-    setLibrary(prev => prev.filter(q => q.id !== id));
+    setLibrary(prev => {
+      const nextLib = prev.filter(q => q.id !== id);
+      phoneStorageService.saveItem('qf_lib_v4', nextLib);
+      return nextLib;
+    });
     setQuizToDelete(null);
 
     try {
-      if (isAdmin) {
-        await fetch(`/api/quizzes/${id}`, { method: 'DELETE' });
-      }
+      await fetch(`/api/quizzes/${id}`, { method: 'DELETE' });
+      setSuccessMessage("✓ Test permanently deleted from MongoDB & Storage");
+      setTimeout(() => setSuccessMessage(null), 3000);
     } catch(err) {
       console.error("Error deleting from backend:", err);
     }
   };
 
-  const processJsonQuiz = (jsonData: any, sourceName: string) => {
+  const processJsonQuiz = async (jsonData: any, sourceName: string) => {
     if (jsonData.questions && Array.isArray(jsonData.questions)) {
+      const normalizedQuestions = jsonData.questions.map((q: any) => {
+        const qHi = q.questionHindi || q.question_hi || q.question_hindi || q.questionHi || q.question_in_hindi || null;
+        const optsHi = q.optionsHindi || q.options_hi || q.options_hindi || q.optionsHi || null;
+        const expHi = q.explanationHindi || q.explanation_hi || q.explanation_hindi || q.explanationHi || null;
+        
+        const qEn = q.questionEnglish || q.question_en || q.question_english || q.question || '';
+        const optsEn = q.optionsEnglish || q.options_en || q.options_english || q.options || [];
+        const expEn = q.explanationEnglish || q.explanation_en || q.explanation_english || q.explanation || '';
+        
+        return {
+          ...q,
+          id: q.id || crypto.randomUUID(),
+          question: q.question || qEn,
+          options: Array.isArray(q.options) && q.options.length > 0 ? q.options : optsEn,
+          explanation: q.explanation || expEn,
+          questionHindi: qHi,
+          optionsHindi: Array.isArray(optsHi) && optsHi.length === 4 ? optsHi : undefined,
+          explanationHindi: expHi,
+          questionEnglish: qEn,
+          optionsEnglish: Array.isArray(optsEn) && optsEn.length === 4 ? optsEn : undefined,
+          explanationEnglish: expEn
+        };
+      });
+
       const finalQuiz: QuizType = {
         id: jsonData.id || crypto.randomUUID(),
         title: jsonData.title || sourceName,
-        questions: jsonData.questions.map((q: any) => ({
-          ...q,
-          id: q.id || crypto.randomUUID()
-        })),
+        questions: normalizedQuestions,
         createdAt: Date.now()
       };
-      saveToLibrary(finalQuiz);
+
+      await saveToLibrary(finalQuiz);
       setAppState('IDLE');
+
+      setSuccessMessage(`✓ Imported "${finalQuiz.title}" (${finalQuiz.questions.length} Qs) - Auto Bilingual Ready!`);
+      setTimeout(() => setSuccessMessage(null), 3500);
       return true;
     }
     return false;
@@ -1144,15 +1647,14 @@ const App: React.FC = () => {
         const text = await file.text();
         const imported = JSON.parse(text);
         
-        // Log & backup file to MongoDB
+        // Log & backup file to MongoDB (without creating duplicate quiz)
         fetch('/api/upload', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fileName: file.name,
             fileType: 'application/json',
-            rawContent: text,
-            quizData: Array.isArray(imported) ? { title: file.name.replace('.json', ''), questions: imported } : imported
+            rawContent: text
           })
         }).catch(() => {});
 
@@ -1249,7 +1751,9 @@ const App: React.FC = () => {
       setError(null);
       generationCancelledRef.current = false;
       setAppState('GENERATING_QUIZ');
-      const generatedQuiz = await generateQuizFromPrompt(aiPrompt, 6, aiLanguage, quizDifficulty); 
+      const isPromptHindi = /[\u0900-\u097F]/.test(aiPrompt) || /in hindi|हिंदी में|हिन्दी में/i.test(aiPrompt);
+      const effectiveLanguage = (isPromptHindi && aiLanguage === 'English') ? 'Bilingual (Hindi + English)' : aiLanguage;
+      const generatedQuiz = await generateQuizFromPrompt(aiPrompt, aiQuestionCount || 10, effectiveLanguage, quizDifficulty); 
       if (generationCancelledRef.current) return;
       // Ensure all questions have unique UUIDs
       const seenIds = new Set<string>();
@@ -1336,7 +1840,7 @@ const App: React.FC = () => {
     const practiceQuiz: QuizType = {
       id: 'practice-' + Date.now(),
       title: 'Practice: Bookmarked Questions',
-      questions: bookmarks.map(b => b.question),
+      questions: bookmarks.filter(b => b && b.question).map(b => b.question),
       createdAt: Date.now()
     };
     handleInitiateQuiz(practiceQuiz);
@@ -1491,6 +1995,8 @@ const App: React.FC = () => {
     setAiPrompt('');
     setTempText('');
     setPastedText('');
+    setSelectedCategoryFilter('ALL');
+    setSelectedSubCategoryFilter('ALL');
   };
 
   const jsonTemplate = `{
@@ -1506,18 +2012,61 @@ const App: React.FC = () => {
 }`;
 
   return (
-    <div className={`min-h-screen flex flex-col transition-colors duration-300 ${isDarkMode ? 'bg-slate-950 text-slate-100' : 'bg-[#fcfdfe] text-slate-900'} antialiased overflow-x-hidden ${appState !== 'QUIZ_IN_PROGRESS' ? 'pt-14 sm:pt-16' : ''}`}>
+    <div className={`min-h-screen flex flex-col transition-colors duration-300 ${isDarkMode ? 'bg-slate-950 text-slate-100' : 'bg-[#fcfdfe] text-slate-900'} antialiased overflow-x-hidden ${appState !== 'QUIZ_IN_PROGRESS' ? 'pt-14 sm:pt-16 lg:pl-64 xl:pl-72' : ''}`}>
       {appState !== 'QUIZ_IN_PROGRESS' && (
-        <header className="fixed top-0 left-0 right-0 z-[60] bg-slate-900 border-b-2 border-black px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 text-white shadow-lg backdrop-blur-md">
-          <div className="flex items-center gap-2 sm:gap-3 cursor-pointer shrink-0" onClick={restart}>
-              <button onClick={() => setShowTopMenu(!showTopMenu)} className="p-2 rounded-xl bg-slate-800 text-slate-200 hover:bg-slate-700 transition-all border border-slate-700" title="Menu">
+        <DesktopSidebar
+          tab={tab}
+          navigateTo={navigateTo}
+          user={user}
+          isAdmin={isAdmin}
+          library={library}
+          categories={categories}
+          savedCount={bookmarks.length}
+          mongoDbStatus={mongoDbStatus}
+          storagePermissionGranted={storagePermissionGranted}
+          isDarkMode={isDarkMode}
+          onToggleTheme={() => { const next = !isDarkMode; setIsDarkMode(next); saveUserSettingsToMongo({ isDarkMode: next }); }}
+          onToggleFullscreen={toggleFullscreen}
+          onOpenMongoModal={() => setShowMongoModal(true)}
+          onOpenPhoneStorageModal={() => setShowPhoneStorageModal(true)}
+          onOpenJsonGuide={() => setShowJsonInfo(true)}
+          onOpenCreateFolder={() => { setNewFolderParentId(''); setShowCreateFolderModal(true); }}
+          onOpenPasteJson={() => setShowPasteArea(true)}
+          onInstallApp={handleInstallApp}
+          onLogout={logout}
+          onLogin={loginAsGuest}
+          isOnline={isOnline}
+        />
+      )}
+      {appState !== 'QUIZ_IN_PROGRESS' && (
+        <header className="fixed top-0 left-0 lg:left-64 xl:left-72 right-0 z-[60] bg-slate-900 border-b-2 border-black px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 text-white shadow-lg backdrop-blur-md">
+          <div className="flex items-center gap-2 sm:gap-3 cursor-pointer shrink-0">
+              <button onClick={() => setShowTopMenu(!showTopMenu)} className="lg:hidden p-2 rounded-xl bg-slate-800 text-slate-200 hover:bg-slate-700 transition-all border border-slate-700" title="Menu">
                 <Menu size={18} />
               </button>
-              <img src="/icon.jpg" alt="Quiz Flash Logo" className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow-sm object-cover border border-slate-700" referrerPolicy="no-referrer" />
-             <h1 className="text-sm sm:text-base font-black uppercase tracking-tighter whitespace-nowrap text-white">Quiz <span className="text-blue-400">Flash</span></h1>
+              <div className="lg:hidden flex items-center gap-2" onClick={restart}>
+                <img src="/icon.jpg" alt="Quiz Flash Logo" className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow-sm object-cover border border-slate-700" referrerPolicy="no-referrer" />
+                <h1 className="text-sm sm:text-base font-black uppercase tracking-tighter whitespace-nowrap text-white">Quiz <span className="text-blue-400">Flash</span></h1>
+              </div>
+              {/* Desktop Breadcrumb Header */}
+              <div className="hidden lg:flex items-center gap-2 text-xs">
+                <span className="font-bold text-slate-400">Quiz Flash</span>
+                <span className="text-slate-600">/</span>
+                <span className="font-black text-white uppercase tracking-wider">
+                  {tab === 'HOME' ? 'Home Hub' : tab === 'AI_PROMPT' ? 'AI Quiz Forge Studio' : tab === 'LIBRARY' ? 'Library & Tests' : tab === 'SAVED' ? 'Saved Questions Vault' : tab === 'LEADERBOARD' ? 'Rank & Leaderboard' : tab === 'SETTINGS' ? 'Settings' : 'Admin Panel'}
+                </span>
+              </div>
           </div>
           
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+             {/* Offline Mode Pill */}
+             {!isOnline && (
+               <div className="flex items-center gap-1.5 px-2 py-1 rounded-xl text-[9px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse" title="Offline Mode: App is running from phone cache memory">
+                 <WifiOff size={11} className="text-amber-400" />
+                 <span className="hidden xs:inline">Offline</span>
+               </div>
+             )}
+
              {/* MongoDB Status Pill */}
              <button
                onClick={() => setShowMongoModal(true)}
@@ -1556,6 +2105,14 @@ const App: React.FC = () => {
         </header>
       )}
 
+      {/* Offline Connectivity Banner */}
+      {!isOnline && appState !== 'QUIZ_IN_PROGRESS' && (
+        <div className="fixed top-12 sm:top-14 left-0 lg:left-64 xl:left-72 right-0 z-[55] bg-amber-500 text-slate-950 font-bold px-3 py-1.5 text-[11px] sm:text-xs flex items-center justify-center gap-2 shadow-md">
+          <WifiOff size={13} className="shrink-0 text-slate-950" />
+          <span>Aap Offline hain — Phone Memory se saved tests bina internet ke continue karein!</span>
+        </div>
+      )}
+
 
 
       {/* 3-Line Dropdown Menu Modal - Half Screen Slide-in */}
@@ -1565,63 +2122,62 @@ const App: React.FC = () => {
           <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm" onClick={() => setShowTopMenu(false)}></div>
           
           {/* Half screen slide-in panel */}
-          <div className={`relative w-1/2 min-w-[260px] max-w-sm h-full shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-left duration-300 ${isDarkMode ? 'bg-slate-900 border-r border-slate-800 text-white' : 'bg-white border-r border-slate-100 text-slate-900'}`}>
+          <div className={`relative w-1/2 min-w-[240px] max-w-xs h-full shadow-2xl p-4 sm:p-5 flex flex-col justify-between animate-in slide-in-from-left duration-300 ${isDarkMode ? 'bg-slate-900 border-r border-slate-800 text-white' : 'bg-white border-r border-slate-100 text-slate-900'}`}>
             <div>
-              <div className="flex items-center justify-between pb-6 border-b border-slate-100 dark:border-slate-800 mb-6">
-                <div className="flex items-center gap-3">
-                  <img src="/logo.jpg" alt="Quiz Flash Logo" className="w-8 h-8 rounded-lg shadow-sm object-cover border border-slate-200 dark:border-slate-800" />
-                  <h3 className="text-sm font-black uppercase tracking-tighter">Quiz <span className="text-blue-600">Flash</span></h3>
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-4">
+                <div className="flex items-center gap-2.5">
+                  <img src="/logo.jpg" alt="Quiz Flash Logo" className="w-7 h-7 rounded-lg shadow-sm object-cover border border-slate-200 dark:border-slate-800" />
+                  <h3 className="text-xs font-black uppercase tracking-tighter">Quiz <span className="text-blue-600">Flash</span></h3>
                 </div>
-                <button onClick={() => setShowTopMenu(false)} className="p-2 text-slate-400 hover:text-red-500 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"><X size={18} /></button>
+                <button onClick={() => setShowTopMenu(false)} className="p-1.5 text-slate-400 hover:text-red-500 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"><X size={16} /></button>
               </div>
 
-              <div className="space-y-2">
-                <button onClick={() => { navigateTo('HOME'); setShowTopMenu(false); }} className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all ${tab === 'HOME' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                  <Home size={18} /> Hub
+              <div className="space-y-1">
+                <button onClick={() => { navigateTo('HOME'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'HOME' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <Home size={15} /> Hub
                 </button>
-                <button onClick={() => { navigateTo('AI_PROMPT'); setShowTopMenu(false); }} className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all ${tab === 'AI_PROMPT' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                  <Sparkles size={18} /> Forge
+                <button onClick={() => { navigateTo('AI_PROMPT'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'AI_PROMPT' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <Sparkles size={15} /> Forge
                 </button>
-                <button onClick={() => { navigateTo('LIBRARY'); setShowTopMenu(false); }} className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all ${tab === 'LIBRARY' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                  <LayoutGrid size={18} /> Library
+                <button onClick={() => { navigateTo('LIBRARY'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'LIBRARY' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <LayoutGrid size={15} /> Library
                 </button>
-                <button onClick={() => { navigateTo('SAVED'); setShowTopMenu(false); }} className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all ${tab === 'SAVED' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                  <Bookmark size={18} /> Vault
+                <button onClick={() => { navigateTo('SAVED'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'SAVED' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <Bookmark size={15} /> Vault
                 </button>
-                <button onClick={() => { navigateTo('LEADERBOARD'); setShowTopMenu(false); }} className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all ${tab === 'LEADERBOARD' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                  <Trophy size={18} /> Rank
+                <button onClick={() => { navigateTo('LEADERBOARD'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'LEADERBOARD' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <Trophy size={15} /> Rank
                 </button>
-                <button onClick={() => { setShowMongoModal(true); setShowTopMenu(false); }} className="w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 transition-all">
-                  <Database size={18} className="text-emerald-500" /> MongoDB Database Sync
+                <button onClick={() => { setShowMongoModal(true); setShowTopMenu(false); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 transition-all">
+                  <Database size={15} className="text-emerald-500" /> MongoDB Sync
                 </button>
-                <button onClick={() => { setShowPhoneStorageModal(true); setShowTopMenu(false); }} className="w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all">
-                  <Smartphone size={18} className="text-blue-500" /> Phone Storage & Sync
+                <button onClick={() => { setShowPhoneStorageModal(true); setShowTopMenu(false); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all">
+                  <Smartphone size={15} className="text-blue-500" /> Phone Storage
                 </button>
-                <button onClick={() => { setShowJsonInfo(true); setShowTopMenu(false); }} className="w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all">
-                  <Brackets size={18} className="text-indigo-500" /> JSON Format Guide
+                <button onClick={() => { setShowJsonInfo(true); setShowTopMenu(false); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all">
+                  <Brackets size={15} className="text-indigo-500" /> JSON Format
                 </button>
-                <button onClick={() => { navigateTo('SETTINGS'); setShowTopMenu(false); }} className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all ${tab === 'SETTINGS' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                  <Settings size={18} /> Settings
+                <button onClick={() => { navigateTo('SETTINGS'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'SETTINGS' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <Settings size={15} /> Settings
                 </button>
-                <button onClick={() => { navigateTo('ADMIN'); setShowTopMenu(false); }} className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all ${tab === 'ADMIN' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                  <Shield size={18} /> Admin Panel
+                <button onClick={() => { navigateTo('ADMIN'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'ADMIN' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <Shield size={15} /> Admin Panel
                 </button>
-                <div className="h-px bg-slate-100 dark:bg-slate-800 my-2"></div>
+                <div className="h-px bg-slate-100 dark:bg-slate-800 my-1.5"></div>
                 <button 
                   onClick={() => { handleInstallApp(); setShowTopMenu(false); }} 
-                  className="w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 transition-all group"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 transition-all group"
                 >
-                  <div className="p-2 rounded-xl bg-blue-600 text-white shadow-lg shadow-blue-500/30 group-hover:scale-110 transition-transform">
-                    <Download size={16} />
+                  <div className="p-1 rounded-lg bg-blue-600 text-white shadow-sm group-hover:scale-110 transition-transform">
+                    <Download size={13} />
                   </div>
                   <div className="text-left">
-                    <div className="font-black text-[11px]">Install / Download App</div>
-                    <div className="text-[9px] text-blue-400 font-bold lowercase opacity-70">Direct APK & Web-App</div>
+                    <div className="font-extrabold text-[10px]">Install App</div>
                   </div>
                 </button>
                 {user && (
-                  <button onClick={() => { setShowLogoutConfirm(true); setShowTopMenu(false); }} className="w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 transition-all">
-                    <LogOut size={18} /> Logout Session
+                  <button onClick={() => { setShowLogoutConfirm(true); setShowTopMenu(false); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 transition-all">
+                    <LogOut size={15} /> Logout
                   </button>
                 )}
               </div>
@@ -1654,7 +2210,7 @@ const App: React.FC = () => {
         </div>
       )}
 
-      <main className={`flex-1 container mx-auto px-4 max-w-4xl ${appState === 'QUIZ_IN_PROGRESS' ? 'p-0' : 'pb-28 pt-6'}`}>
+      <main className={`flex-1 ${appState === 'QUIZ_IN_PROGRESS' ? 'w-full max-w-none p-0 m-0' : `container mx-auto px-4 ${tab === 'LIBRARY' ? 'max-w-7xl 2xl:max-w-[1600px]' : 'max-w-4xl'} pb-28 pt-6`}`}>
          {/* Logout Confirmation Modal */}
        {showLogoutConfirm && (
          <div className="fixed inset-0 z-[350] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
@@ -1797,108 +2353,44 @@ const App: React.FC = () => {
        {appState === 'IDLE' && (
           <div className="animate-in fade-in duration-500">
             {tab === 'HOME' && (
-              <div className={`relative min-h-screen -mx-4 -mt-16 pt-20 px-4 pb-24 overflow-hidden ${isDarkMode ? 'bg-[#090B14]' : 'bg-[#f8fafc]'}`}>
+              <div className={`relative min-h-screen -mx-4 lg:mx-0 -mt-16 pt-20 px-4 sm:px-6 lg:px-8 pb-24 overflow-hidden ${isDarkMode ? 'bg-[#070913]' : 'bg-[#f4f7fa]'}`}>
                 {/* Colorful Glowing Ambient Mesh Background */}
                 <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
-                   <div className="absolute -top-10 -left-10 w-80 h-80 bg-gradient-to-br from-violet-600/35 to-indigo-600/20 rounded-full blur-[100px] animate-pulse"></div>
-                   <div className="absolute top-1/4 -right-12 w-96 h-96 bg-gradient-to-bl from-cyan-500/25 to-blue-600/20 rounded-full blur-[110px]"></div>
-                   <div className="absolute top-2/3 -left-12 w-88 h-88 bg-gradient-to-tr from-rose-600/25 to-fuchsia-600/20 rounded-full blur-[120px]"></div>
-                   <div className="absolute bottom-10 right-10 w-80 h-80 bg-gradient-to-tl from-emerald-500/20 to-teal-600/20 rounded-full blur-[100px]"></div>
-                   <div className={`absolute inset-0 bg-[radial-gradient(#6366f1_1px,transparent_1px)] [background-size:32px_32px] ${isDarkMode ? 'opacity-15' : 'opacity-5'}`}></div>
+                   <div className="absolute -top-10 -left-10 w-96 h-96 bg-gradient-to-br from-indigo-600/30 via-violet-600/25 to-purple-600/10 rounded-full blur-[120px] animate-pulse"></div>
+                   <div className="absolute top-1/3 -right-12 w-[30rem] h-[30rem] bg-gradient-to-bl from-cyan-500/25 via-blue-600/20 to-teal-600/10 rounded-full blur-[130px]"></div>
+                   <div className="absolute top-2/3 -left-16 w-96 h-96 bg-gradient-to-tr from-rose-600/20 via-fuchsia-600/15 to-pink-600/10 rounded-full blur-[140px]"></div>
+                   <div className="absolute bottom-10 right-10 w-88 h-88 bg-gradient-to-tl from-emerald-500/20 via-teal-500/15 to-cyan-600/10 rounded-full blur-[120px]"></div>
+                   <div className={`absolute inset-0 bg-[radial-gradient(#818cf8_1px,transparent_1px)] [background-size:28px_28px] ${isDarkMode ? 'opacity-10' : 'opacity-4'}`}></div>
                 </div>
 
-                <div className="relative z-10 space-y-4 max-w-3xl mx-auto pt-2">
-                  {/* Colorful Hero Banner with Live Database Status */}
-                  <div className={`relative overflow-hidden rounded-[1.75rem] p-5 shadow-xl border animate-in fade-in zoom-in duration-500 ${isDarkMode ? 'bg-gradient-to-r from-violet-900/90 via-indigo-900/90 to-slate-900/90 shadow-[0_0_35px_rgba(99,102,241,0.35)] border-violet-500/30 text-white' : 'bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 shadow-xl border-violet-300 text-white'}`}>
-                    <div className="absolute -top-12 -right-12 w-40 h-40 bg-fuchsia-500/30 rounded-full blur-2xl pointer-events-none" />
-                    <div className="absolute -bottom-12 -left-12 w-40 h-40 bg-cyan-500/30 rounded-full blur-2xl pointer-events-none" />
+                <div className="relative z-10 space-y-5 lg:space-y-6 max-w-3xl lg:max-w-7xl mx-auto pt-2">
+                  {/* Modern Elevated Hero Banner with Dual Storage Status */}
+                  <div className={`relative overflow-hidden rounded-[2.25rem] p-6 sm:p-8 lg:p-10 shadow-2xl border animate-in fade-in zoom-in duration-500 text-center ${isDarkMode ? 'bg-gradient-to-r from-slate-900/95 via-indigo-950/95 to-violet-950/95 shadow-[0_0_40px_rgba(99,102,241,0.3)] border-indigo-500/35 text-white' : 'bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 shadow-xl border-indigo-300 text-white'}`}>
+                    <div className="absolute -top-16 -right-16 w-56 h-56 bg-gradient-to-br from-fuchsia-500/30 to-pink-500/20 rounded-full blur-3xl pointer-events-none" />
+                    <div className="absolute -bottom-16 -left-16 w-56 h-56 bg-gradient-to-tr from-cyan-500/30 to-blue-500/20 rounded-full blur-3xl pointer-events-none" />
                     
-                    <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                       <div className="flex items-center gap-3.5">
-                          {user?.photoURL ? (
-                             <div className="w-14 h-14 shrink-0 rounded-2xl border-2 border-violet-300/80 overflow-hidden shadow-xl drop-shadow-lg flex items-center justify-center bg-violet-950/60 ring-4 ring-violet-500/20">
-                               <img src={user.photoURL} alt="Profile" className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-                             </div>
-                          ) : (
-                             <div className="w-14 h-14 shrink-0 rounded-2xl bg-gradient-to-tr from-violet-600 to-fuchsia-500 text-3xl shadow-lg ring-4 ring-violet-500/20 flex items-center justify-center drop-shadow-md">
-                               🎓
-                             </div>
-                          )}
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <h2 className="text-lg sm:text-xl font-black tracking-tight text-white leading-tight drop-shadow-sm">
-                                Hello, {user?.displayName || 'Learner'}!
-                              </h2>
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-500/30 to-orange-500/30 border border-amber-400/40 text-amber-300 font-black text-[8px] uppercase tracking-wider shadow-sm">
-                                <Sparkles size={9} className="text-amber-300" /> PRO
-                              </span>
-                            </div>
-                            <p className="text-violet-200/90 text-xs font-medium tracking-wide mt-0.5 flex items-center gap-1">
-                              Ready to conquer tests & evolve today? <ArrowRight size={12} className={`transition-colors ${isDarkMode ? 'text-violet-400' : 'text-violet-200'}`} />
-                            </p>
-                          </div>
-                       </div>
-
-                       {/* MongoDB Live Sync Pill Button */}
-                       <button
-                         onClick={() => setShowMongoModal(true)}
-                         className={`px-3.5 py-2 rounded-2xl border shadow-lg backdrop-blur-md transition-all text-left flex items-center gap-2.5 active:scale-95 shrink-0 ${
-                           mongoDbStatus?.connected
-                             ? 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-500/50 text-emerald-200 shadow-emerald-950/40'
-                             : 'bg-amber-950/60 hover:bg-amber-900/70 border-amber-500/50 text-amber-200 shadow-amber-950/40'
-                         }`}
-                         title="Manage MongoDB Cloud Database"
-                       >
-                         <div className={`w-8 h-8 rounded-xl flex items-center justify-center shadow-md ${
-                           mongoDbStatus?.connected ? 'bg-emerald-500 text-white' : 'bg-amber-500 text-white'
-                         }`}>
-                           <Database size={15} />
-                         </div>
-                         <div>
-                           <div className="text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
-                             <span className={`w-1.5 h-1.5 rounded-full animate-ping ${
-                               mongoDbStatus?.connected ? 'bg-emerald-400' : 'bg-amber-400'
-                             }`}></span>
-                             {mongoDbStatus?.connected ? 'MongoDB Live' : 'Local DB Active'}
-                           </div>
-                           <div className="text-[9px] opacity-75 font-medium">
-                             {mongoDbStatus?.connected ? `${mongoDbStatus?.counts?.quizzes ?? library.length} Tests in Database` : 'Click to connect Cloud DB'}
-                           </div>
-                         </div>
-                       </button>
-                    </div>
-
-                    {/* Quick Micro-Stats Grid */}
-                    <div className={`grid grid-cols-3 gap-2 mt-4 pt-3 border-t ${isDarkMode ? 'border-white/10' : 'border-white/20'}`}>
-                      <div className={`p-2 rounded-xl backdrop-blur-md border text-center ${isDarkMode ? 'bg-white/5 border-white/5' : 'bg-white/20 border-white/30 shadow-sm drop-shadow-sm'}`}>
-                        <div className="text-xs sm:text-sm font-black text-white">{library.length}</div>
-                        <div className="text-[8.5px] font-bold text-violet-300 uppercase tracking-wider">Saved Quizzes</div>
-                      </div>
-                      <div className={`p-2 rounded-xl backdrop-blur-md border text-center ${isDarkMode ? 'bg-white/5 border-white/5' : 'bg-white/20 border-white/30 shadow-sm drop-shadow-sm'}`}>
-                        <div className="text-xs sm:text-sm font-black text-white">
-                          {library.reduce((acc, q) => acc + (q.questions?.length || 0), 0)}
-                        </div>
-                        <div className="text-[8.5px] font-bold text-cyan-300 uppercase tracking-wider">Total MCQs</div>
-                      </div>
-                      <div className={`p-2 rounded-xl backdrop-blur-md border text-center ${isDarkMode ? 'bg-white/5 border-white/5' : 'bg-white/20 border-white/30 shadow-sm drop-shadow-sm'}`}>
-                        <div className="text-xs sm:text-sm font-black text-white">{categories.filter(c => !c.parentId).length}</div>
-                        <div className="text-[8.5px] font-bold text-fuchsia-300 uppercase tracking-wider">Categories</div>
-                      </div>
+                    <div className="relative z-10 flex flex-col items-center justify-center py-2">
+                      <h2 className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight bg-gradient-to-r from-white via-indigo-200 to-cyan-300 bg-clip-text text-transparent drop-shadow-lg animate-in fade-in zoom-in-95 duration-700">
+                        {user?.displayName || 'Learner'}
+                      </h2>
                     </div>
                   </div>
 
-                  {/* Colorful Quick Action Features Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+
+                  {/* Compact Single-Row Quick Action Features (4 buttons in 1 line) */}
+                  <div className="grid grid-cols-4 gap-2 sm:gap-3 py-1">
                     {/* Action 1: AI Forge */}
                     <button
                       onClick={() => navigateTo('AI_PROMPT')}
-                      className={`p-3.5 rounded-[1.25rem] backdrop-blur-xl shadow-lg transition-all text-left group active:scale-95 border ${isDarkMode ? 'bg-gradient-to-br from-violet-600/30 via-purple-600/20 to-fuchsia-600/20 hover:from-violet-600/40 hover:to-fuchsia-600/30 border-violet-500/30 hover:border-violet-400/50 text-white' : 'bg-gradient-to-br from-violet-50 to-fuchsia-50 hover:from-violet-100 hover:to-fuchsia-100 border-violet-200 hover:border-violet-300 text-violet-900 shadow-sm'}`}
+                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-indigo-950/60 hover:bg-indigo-900/80 border-indigo-500/30 text-white' : 'bg-white hover:bg-indigo-50/80 border-indigo-200 text-slate-900 shadow-sm'}`}
                     >
-                      <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-violet-600 to-fuchsia-600 text-white flex items-center justify-center shadow-md shadow-violet-500/30 group-hover:scale-110 transition-transform mb-2">
-                        <Sparkles size={18} />
+                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-110 transition-transform">
+                        <Sparkles size={15} />
                       </div>
-                      <div className={`text-xs font-black transition-colors ${isDarkMode ? 'text-white group-hover:text-violet-200' : 'text-violet-900 group-hover:text-violet-700'}`}>AI Forge</div>
-                      <div className={`text-[9px] font-medium mt-0.5 ${isDarkMode ? 'text-violet-300/80' : 'text-slate-500'}`}>Instant Quiz AI</div>
+                      <div className="min-w-0">
+                        <div className="text-[10px] sm:text-xs font-black tracking-tight truncate">AI Forge</div>
+                        <div className="text-[8px] text-indigo-400 font-semibold hidden md:block">Instant Quiz</div>
+                      </div>
                     </button>
 
                     {/* Action 2: PDF & Docs */}
@@ -1907,70 +2399,155 @@ const App: React.FC = () => {
                         const el = document.getElementById('qf_upload_section');
                         if (el) el.scrollIntoView({ behavior: 'smooth' });
                       }}
-                      className={`p-3.5 rounded-[1.25rem] backdrop-blur-xl shadow-lg transition-all text-left group active:scale-95 border ${isDarkMode ? 'bg-gradient-to-br from-cyan-600/30 via-teal-600/20 to-blue-600/20 hover:from-cyan-600/40 hover:to-blue-600/30 border-cyan-500/30 hover:border-cyan-400/50 text-white' : 'bg-gradient-to-br from-cyan-50 to-blue-50 hover:from-cyan-100 hover:to-blue-100 border-cyan-200 hover:border-cyan-300 text-cyan-900 shadow-sm'}`}
+                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-cyan-950/60 hover:bg-cyan-900/80 border-cyan-500/30 text-white' : 'bg-white hover:bg-cyan-50/80 border-cyan-200 text-slate-900 shadow-sm'}`}
                     >
-                      <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-cyan-500 to-blue-600 text-white flex items-center justify-center shadow-md shadow-cyan-500/30 group-hover:scale-110 transition-transform mb-2">
-                        <FileType size={18} />
+                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-cyan-600 to-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-110 transition-transform">
+                        <FileType size={15} />
                       </div>
-                      <div className={`text-xs font-black transition-colors ${isDarkMode ? 'text-white group-hover:text-cyan-200' : 'text-cyan-900 group-hover:text-cyan-700'}`}>PDF & Scan</div>
-                      <div className={`text-[9px] font-medium mt-0.5 ${isDarkMode ? 'text-cyan-300/80' : 'text-slate-500'}`}>Document to MCQ</div>
+                      <div className="min-w-0">
+                        <div className="text-[10px] sm:text-xs font-black tracking-tight truncate">PDF & Scan</div>
+                        <div className="text-[8px] text-cyan-400 font-semibold hidden md:block">Doc to MCQ</div>
+                      </div>
                     </button>
 
                     {/* Action 3: JSON Paste */}
                     <button
                       onClick={() => setShowPasteArea(true)}
-                      className={`p-3.5 rounded-[1.25rem] backdrop-blur-xl shadow-lg transition-all text-left group active:scale-95 border ${isDarkMode ? 'bg-gradient-to-br from-emerald-600/30 via-teal-600/20 to-green-600/20 hover:from-emerald-600/40 hover:to-green-600/30 border-emerald-500/30 hover:border-emerald-400/50 text-white' : 'bg-gradient-to-br from-emerald-50 to-teal-50 hover:from-emerald-100 hover:to-teal-100 border-emerald-200 hover:border-emerald-300 text-emerald-900 shadow-sm'}`}
+                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-emerald-950/60 hover:bg-emerald-900/80 border-emerald-500/30 text-white' : 'bg-white hover:bg-emerald-50/80 border-emerald-200 text-slate-900 shadow-sm'}`}
                     >
-                      <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-md shadow-emerald-500/30 group-hover:scale-110 transition-transform mb-2">
-                        <ClipboardList size={18} />
+                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-110 transition-transform">
+                        <ClipboardList size={15} />
                       </div>
-                      <div className={`text-xs font-black transition-colors ${isDarkMode ? 'text-white group-hover:text-emerald-200' : 'text-emerald-900 group-hover:text-emerald-700'}`}>Paste JSON</div>
-                      <div className={`text-[9px] font-medium mt-0.5 ${isDarkMode ? 'text-emerald-300/80' : 'text-slate-500'}`}>Direct Upload</div>
+                      <div className="min-w-0">
+                        <div className="text-[10px] sm:text-xs font-black tracking-tight truncate">Paste JSON</div>
+                        <div className="text-[8px] text-emerald-400 font-semibold hidden md:block">Upload JSON</div>
+                      </div>
                     </button>
 
-                    {/* Action 4: MongoDB Center */}
+                    {/* Action 4: Mobile Storage Center */}
                     <button
-                      onClick={() => setShowMongoModal(true)}
-                      className={`p-3.5 rounded-[1.25rem] backdrop-blur-xl shadow-lg transition-all text-left group active:scale-95 border ${isDarkMode ? 'bg-gradient-to-br from-amber-600/30 via-orange-600/20 to-yellow-600/20 hover:from-amber-600/40 hover:to-yellow-600/30 border-amber-500/30 hover:border-amber-400/50 text-white' : 'bg-gradient-to-br from-amber-50 to-orange-50 hover:from-amber-100 hover:to-orange-100 border-amber-200 hover:border-amber-300 text-amber-900 shadow-sm'}`}
+                      onClick={() => setShowPhoneStorageModal(true)}
+                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-amber-950/60 hover:bg-amber-900/80 border-amber-500/30 text-white' : 'bg-white hover:bg-amber-50/80 border-amber-200 text-slate-900 shadow-sm'}`}
                     >
-                      <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-md shadow-amber-500/30 group-hover:scale-110 transition-transform mb-2">
-                        <Database size={18} />
+                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-amber-600 to-orange-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-110 transition-transform">
+                        <HardDrive size={15} />
                       </div>
-                      <div className={`text-xs font-black transition-colors ${isDarkMode ? 'text-white group-hover:text-amber-200' : 'text-amber-900 group-hover:text-amber-700'}`}>Database</div>
-                      <div className={`text-[9px] font-medium mt-0.5 ${isDarkMode ? 'text-amber-300/80' : 'text-slate-500'}`}>MongoDB Cloud</div>
+                      <div className="min-w-0">
+                        <div className="text-[10px] sm:text-xs font-black tracking-tight truncate">Phone Vault</div>
+                        <div className="text-[8px] text-amber-400 font-semibold hidden md:block">Offline Storage</div>
+                      </div>
                     </button>
                   </div>
 
+                  {/* 12-Column Responsive Layout for Desktop */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    {/* Left Column (12 cols or 8 cols): Practice Tests, Categories & Upload */}
+                    <div className="lg:col-span-12 space-y-6">
+
+                  {/* RECENT PRACTICE TESTS (INSTANT 1-CLICK PLAY) */}
+                  {library.length > 0 && (
+                    <div className="mt-4 pt-1">
+                      <div className="flex items-center justify-between mb-3 px-1">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-md shadow-emerald-500/30">
+                            <Play size={13} fill="currentColor" />
+                          </div>
+                          <h3 className={`text-xs sm:text-sm font-black uppercase tracking-widest ${isDarkMode ? 'text-white/95' : 'text-slate-900'}`}>
+                            RECENT PRACTICE TESTS
+                          </h3>
+                        </div>
+                        <button
+                          onClick={() => navigateTo('LIBRARY')}
+                          className={`text-[10px] font-black uppercase tracking-widest px-3 py-1.5 rounded-full border transition-all flex items-center gap-1.5 ${
+                            isDarkMode
+                              ? 'text-emerald-300 border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/60 shadow-emerald-950/30'
+                              : 'text-emerald-700 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 shadow-sm'
+                          }`}
+                        >
+                          View All ({library.length}) <ArrowRight size={11} />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        {library.slice(0, 4).map((q, idx) => {
+                          const cat = categories.find(c => c.id === q.categoryId);
+                          return (
+                            <div
+                              key={q.id}
+                              className={`p-3.5 rounded-2xl border shadow-lg transition-all flex flex-col justify-between gap-3 group hover:scale-[1.02] ${
+                                isDarkMode
+                                  ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700 shadow-black/40'
+                                  : 'bg-white border-slate-200/90 hover:border-slate-300 shadow-sm'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3 min-w-0">
+                                <span className={`w-7 h-7 shrink-0 rounded-xl text-[11px] font-black flex items-center justify-center shadow-sm ${
+                                  isDarkMode ? 'bg-slate-800 text-indigo-300 border border-slate-700' : 'bg-slate-100 text-indigo-700 border border-slate-200'
+                                }`}>
+                                  #{idx + 1}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <h4 className={`text-xs sm:text-sm font-black truncate leading-tight ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                                    {q.title}
+                                  </h4>
+                                  <div className="flex items-center gap-2 mt-1.5">
+                                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
+                                      {q.questions.length} MCQs
+                                    </span>
+                                    {cat && (
+                                      <span className={`text-[8.5px] font-bold px-2 py-0.5 rounded-md truncate max-w-[110px] ${
+                                        isDarkMode ? 'bg-indigo-950/70 text-indigo-300 border border-indigo-800/50' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                      }`}>
+                                        {cat.name}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <button
+                                onClick={() => handleInitiateQuiz(q)}
+                                className="w-full py-2 rounded-xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-white text-[10px] font-black uppercase tracking-wider shadow-md shadow-emerald-500/25 active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                              >
+                                <Play size={12} fill="currentColor" /> START QUIZ
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Phone Storage Permission Request Banner */}
                   {showStoragePromptBanner && !storagePermissionGranted && (
-                    <div className="p-3.5 rounded-[1.25rem] bg-gradient-to-r from-blue-600 via-indigo-600 to-indigo-700 text-white shadow-lg animate-in fade-in slide-in-from-top-4 duration-500 flex flex-col sm:flex-row items-center justify-between gap-3 border border-white/20">
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center shrink-0 shadow-inner">
-                          <Smartphone size={18} className="text-white" />
+                    <div className="p-4 rounded-[1.5rem] bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-700 text-white shadow-xl animate-in fade-in slide-in-from-top-4 duration-500 flex flex-col sm:flex-row items-center justify-between gap-4 border border-white/25">
+                      <div className="flex items-center gap-3.5">
+                        <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center shrink-0 shadow-inner">
+                          <Smartphone size={20} className="text-white" />
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
-                             <span className="text-[7px] font-black uppercase tracking-widest bg-white/20 px-1.5 py-0.5 rounded-md">Device</span>
-                             <h4 className="font-black text-[11px] tracking-tight">Offline Persistence Active</h4>
+                             <span className="text-[8px] font-black uppercase tracking-widest bg-white/25 px-2 py-0.5 rounded-full">Device</span>
+                             <h4 className="font-black text-xs sm:text-sm tracking-tight">Offline Persistence Active</h4>
                           </div>
-                          <p className="text-[8px] text-blue-100 font-medium leading-tight mt-0.5">
-                            Quizzes will stay permanently saved and load instantly offline.
+                          <p className="text-[10px] text-blue-100 font-medium leading-snug mt-0.5">
+                            Quizzes will stay permanently saved and load instantly offline on your device.
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                      <div className="flex items-center gap-2.5 w-full sm:w-auto shrink-0">
                         <button 
                           onClick={handleGrantPhoneStorage}
-                          className="flex-1 sm:flex-none px-3.5 py-1.5 bg-white text-blue-700 hover:bg-blue-50 font-black text-[8px] uppercase tracking-widest rounded-lg shadow-md active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                          className="flex-1 sm:flex-none px-4 py-2 bg-white text-blue-700 hover:bg-blue-50 font-black text-[9px] uppercase tracking-widest rounded-xl shadow-md active:scale-95 transition-all flex items-center justify-center gap-1.5"
                         >
-                          <ShieldCheck size={12} /> Allow
+                          <ShieldCheck size={13} /> Allow
                         </button>
                         <button 
                           onClick={handleDismissStoragePrompt}
-                          className="p-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg transition-all"
+                          className="p-2 bg-white/15 hover:bg-white/25 text-white rounded-xl transition-all"
                           title="Dismiss"
                         >
-                          <X size={12} />
+                          <X size={13} />
                         </button>
                       </div>
                     </div>
@@ -1978,50 +2555,50 @@ const App: React.FC = () => {
 
                   {/* Paused Session Resume Banner */}
                   {pausedSession && (
-                    <div className="p-4 rounded-[1.5rem] bg-gradient-to-br from-amber-500 via-orange-600 to-rose-600 text-white shadow-[0_0_25px_rgba(245,123,54,0.4)] border border-white/20 animate-in fade-in zoom-in-95 duration-500 relative overflow-hidden">
-                      <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-2xl -mr-10 -mt-10 pointer-events-none" />
+                    <div className="p-4 sm:p-5 rounded-[1.75rem] bg-gradient-to-br from-amber-500 via-orange-600 to-rose-600 text-white shadow-[0_0_30px_rgba(245,123,54,0.45)] border border-white/25 animate-in fade-in zoom-in-95 duration-500 relative overflow-hidden">
+                      <div className="absolute top-0 right-0 w-40 h-40 bg-white/10 rounded-full blur-3xl -mr-12 -mt-12 pointer-events-none" />
                       
-                      <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
-                          <div className="flex items-center gap-2 mb-1">
-                             <span className="inline-flex items-center gap-1 text-[8px] font-black uppercase tracking-widest bg-white/20 backdrop-blur-sm px-2 py-0.5 rounded-full border border-white/20 shadow-sm">
-                               <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span> IN PROGRESS
+                          <div className="flex items-center gap-2.5 mb-1">
+                             <span className="inline-flex items-center gap-1.5 text-[9px] font-black uppercase tracking-widest bg-white/25 backdrop-blur-md px-2.5 py-0.5 rounded-full border border-white/30 shadow-sm">
+                                <span className="w-2 h-2 rounded-full bg-white animate-pulse"></span> IN PROGRESS
                              </span>
-                             <h4 className="font-black text-sm sm:text-base tracking-tight drop-shadow-sm truncate max-w-[200px]">{pausedSession.quiz.title}</h4>
+                             <h4 className="font-black text-sm sm:text-base tracking-tight drop-shadow-sm truncate max-w-[240px]">{pausedSession.quiz.title}</h4>
                           </div>
-                          <p className="text-[10px] text-orange-100 font-medium drop-shadow-sm">Q {pausedSession.currentQuestionIndex + 1} of {pausedSession.quiz.questions.length} • {formatDuration(pausedSession.timer)}</p>
+                          <p className="text-[11px] text-orange-100 font-semibold drop-shadow-sm">Question {pausedSession.currentQuestionIndex + 1} of {pausedSession.quiz.questions.length} • Elapsed: {formatDuration(pausedSession.timer)}</p>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2.5">
                           <button 
                             onClick={() => resumePausedSession(pausedSession)}
-                            className="flex-1 sm:flex-none px-4 py-2 bg-white text-orange-600 hover:bg-orange-50 font-black text-[9px] uppercase tracking-widest rounded-xl shadow-lg active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                            className="flex-1 sm:flex-none px-5 py-2.5 bg-white text-orange-600 hover:bg-orange-50 font-black text-[10px] uppercase tracking-widest rounded-2xl shadow-xl active:scale-95 transition-all flex items-center justify-center gap-2"
                           >
-                            <Play size={12} fill="currentColor" /> RESUME
+                            <Play size={13} fill="currentColor" /> RESUME QUIZ
                           </button>
                           <button 
                             onClick={() => startFreshFromPausedSession(pausedSession)}
-                            className="px-3 py-2 bg-transparent border border-white/40 hover:bg-white/10 text-white font-black text-[9px] uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1"
+                            className="px-3.5 py-2.5 bg-transparent border border-white/40 hover:bg-white/15 text-white font-black text-[10px] uppercase tracking-widest rounded-2xl transition-all flex items-center justify-center gap-1.5"
                             title="Start this test from beginning"
                           >
-                            <RotateCcw size={12} />
+                            <RotateCcw size={13} /> Restart
                           </button>
                           <button 
                             onClick={discardPausedSession}
-                            className="w-8 h-8 bg-transparent border border-white/40 hover:bg-white/10 text-white rounded-xl transition-all flex items-center justify-center shrink-0"
+                            className="w-10 h-10 bg-transparent border border-white/40 hover:bg-white/15 text-white rounded-2xl transition-all flex items-center justify-center shrink-0"
                             title="Discard Paused Session"
                           >
-                            <X size={14} />
+                            <X size={15} />
                           </button>
                         </div>
                       </div>
                     </div>
                   )}
 
-                  {/* 1. VIBRANT CATEGORIES SECTION WITH COLOR THEMES */}
-                  <div className="text-left mt-5">
-                    <div className="flex items-center justify-between mb-3 px-1">
-                      <h3 className={`text-xs font-black uppercase tracking-widest flex items-center gap-1.5 drop-shadow-md ${isDarkMode ? 'text-white/90' : 'text-slate-800'}`}>
-                        <Sparkles size={15} className="text-fuchsia-400 animate-pulse" /> EXPLORE CATEGORIES
+                  {/* 1. VIBRANT CATEGORIES SECTION WITH STUNNING COLOR THEMES */}
+                  <div className="text-left mt-6">
+                    <div className="flex items-center justify-between mb-3.5 px-1">
+                      <h3 className={`text-xs sm:text-sm font-black uppercase tracking-widest flex items-center gap-2 drop-shadow-md ${isDarkMode ? 'text-white/95' : 'text-slate-900'}`}>
+                        <Sparkles size={16} className="text-fuchsia-400 animate-pulse" /> EXPLORE CATEGORIES & TOPICS
                       </h3>
                       <div className="flex items-center gap-2">
                         <button 
@@ -2029,65 +2606,79 @@ const App: React.FC = () => {
                             setNewFolderParentId('');
                             setShowCreateFolderModal(true);
                           }} 
-                          className={`text-[9.5px] font-black uppercase tracking-widest backdrop-blur-md px-3 py-1 rounded-full border flex items-center gap-1 transition-all shadow-sm ${isDarkMode ? 'text-emerald-300 hover:text-white bg-emerald-950/40 hover:bg-emerald-900/60 border-emerald-500/30' : 'text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300'}`}
+                          className={`text-[10px] font-black uppercase tracking-widest backdrop-blur-xl px-3.5 py-1.5 rounded-full border flex items-center gap-1.5 transition-all shadow-md ${isDarkMode ? 'text-emerald-300 hover:text-white bg-emerald-950/50 hover:bg-emerald-900/70 border-emerald-500/40 shadow-emerald-950/30' : 'text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300 shadow-xs'}`}
                         >
-                          <FolderPlus size={10} /> Create Folder
+                          <FolderPlus size={12} /> Create Folder
                         </button>
                         <button 
                           onClick={() => navigateTo('LIBRARY')} 
-                          className={`text-[9.5px] font-black uppercase tracking-widest backdrop-blur-md px-3 py-1 rounded-full border flex items-center gap-1 transition-all shadow-sm ${isDarkMode ? 'text-violet-300 hover:text-white bg-violet-950/40 hover:bg-violet-900/60 border-violet-500/30' : 'text-violet-700 hover:text-violet-900 bg-violet-100 hover:bg-violet-200 border-violet-300'}`}
+                          className={`text-[10px] font-black uppercase tracking-widest backdrop-blur-xl px-3.5 py-1.5 rounded-full border flex items-center gap-1.5 transition-all shadow-md ${isDarkMode ? 'text-indigo-300 hover:text-white bg-indigo-950/50 hover:bg-indigo-900/70 border-indigo-500/40 shadow-indigo-950/30' : 'text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border-indigo-300 shadow-xs'}`}
                         >
-                          View All <ArrowRight size={10} />
+                          View All <ArrowRight size={12} />
                         </button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                       {categories.filter(c => !c.parentId).map((cat, index) => {
                         const subCats = categories.filter(c => c.parentId === cat.id);
                         const catQuizCount = library.filter(q => q.categoryId === cat.id).length;
 
-                        // Distinct vibrant color themes for categories
+                        // Distinct ultra-vibrant, premium color themes for categories with full light & dark mode support
                         const themeGradients = [
                           {
-                            bg: 'from-violet-900/40 via-purple-900/20 to-slate-900/60',
-                            border: 'border-violet-500/30 hover:border-violet-400/60',
-                            glow: 'shadow-violet-950/30',
-                            iconBg: 'from-violet-600 to-indigo-600',
-                            accentText: 'text-violet-300',
-                            chipBg: 'bg-violet-500/10 hover:bg-violet-500/20 border-violet-500/20 text-violet-200'
+                            bg: isDarkMode 
+                              ? 'from-indigo-950/80 via-purple-950/50 to-slate-900/90 border-indigo-500/40 shadow-[0_8px_30px_rgba(99,102,241,0.2)]' 
+                              : 'from-indigo-50 via-purple-50/70 to-white border-indigo-200 shadow-lg shadow-indigo-100/60',
+                            iconBg: 'from-indigo-600 via-purple-600 to-violet-700',
+                            titleColor: isDarkMode ? 'text-white group-hover:text-indigo-200' : 'text-slate-900 group-hover:text-indigo-700',
+                            badge: isDarkMode ? 'bg-indigo-500/25 text-indigo-200 border-indigo-500/40' : 'bg-indigo-100/80 text-indigo-900 border-indigo-200/80',
+                            chipBg: isDarkMode ? 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/30 text-indigo-200' : 'bg-white hover:bg-indigo-50 border-indigo-200 text-indigo-800 shadow-2xs'
                           },
                           {
-                            bg: 'from-cyan-900/40 via-teal-900/20 to-slate-900/60',
-                            border: 'border-cyan-500/30 hover:border-cyan-400/60',
-                            glow: 'shadow-cyan-950/30',
-                            iconBg: 'from-cyan-500 to-teal-600',
-                            accentText: 'text-cyan-300',
-                            chipBg: 'bg-cyan-500/10 hover:bg-cyan-500/20 border-cyan-500/20 text-cyan-200'
+                            bg: isDarkMode 
+                              ? 'from-cyan-950/80 via-teal-950/50 to-slate-900/90 border-cyan-500/40 shadow-[0_8px_30px_rgba(6,182,212,0.2)]' 
+                              : 'from-teal-50 via-cyan-50/70 to-white border-teal-200 shadow-lg shadow-teal-100/60',
+                            iconBg: 'from-cyan-500 via-teal-500 to-blue-600',
+                            titleColor: isDarkMode ? 'text-white group-hover:text-cyan-200' : 'text-slate-900 group-hover:text-teal-700',
+                            badge: isDarkMode ? 'bg-cyan-500/25 text-cyan-200 border-cyan-500/40' : 'bg-teal-100/80 text-teal-900 border-teal-200/80',
+                            chipBg: isDarkMode ? 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/30 text-cyan-200' : 'bg-white hover:bg-teal-50 border-teal-200 text-teal-800 shadow-2xs'
                           },
                           {
-                            bg: 'from-rose-900/40 via-pink-900/20 to-slate-900/60',
-                            border: 'border-rose-500/30 hover:border-rose-400/60',
-                            glow: 'shadow-rose-950/30',
-                            iconBg: 'from-rose-500 to-pink-600',
-                            accentText: 'text-rose-300',
-                            chipBg: 'bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/20 text-rose-200'
+                            bg: isDarkMode 
+                              ? 'from-rose-950/80 via-pink-950/50 to-slate-900/90 border-rose-500/40 shadow-[0_8px_30px_rgba(244,63,94,0.2)]' 
+                              : 'from-rose-50 via-pink-50/70 to-white border-rose-200 shadow-lg shadow-rose-100/60',
+                            iconBg: 'from-rose-500 via-pink-500 to-purple-600',
+                            titleColor: isDarkMode ? 'text-white group-hover:text-rose-200' : 'text-slate-900 group-hover:text-rose-700',
+                            badge: isDarkMode ? 'bg-rose-500/25 text-rose-200 border-rose-500/40' : 'bg-rose-100/80 text-rose-900 border-rose-200/80',
+                            chipBg: isDarkMode ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-200' : 'bg-white hover:bg-rose-50 border-rose-200 text-rose-800 shadow-2xs'
                           },
                           {
-                            bg: 'from-amber-900/40 via-orange-900/20 to-slate-900/60',
-                            border: 'border-amber-500/30 hover:border-amber-400/60',
-                            glow: 'shadow-amber-950/30',
-                            iconBg: 'from-amber-500 to-orange-600',
-                            accentText: 'text-amber-300',
-                            chipBg: 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/20 text-amber-200'
+                            bg: isDarkMode 
+                              ? 'from-amber-950/80 via-orange-950/50 to-slate-900/90 border-amber-500/40 shadow-[0_8px_30px_rgba(245,158,11,0.2)]' 
+                              : 'from-amber-50 via-orange-50/70 to-white border-amber-200 shadow-lg shadow-amber-100/60',
+                            iconBg: 'from-amber-500 via-orange-500 to-yellow-600',
+                            titleColor: isDarkMode ? 'text-white group-hover:text-amber-200' : 'text-slate-900 group-hover:text-amber-800',
+                            badge: isDarkMode ? 'bg-amber-500/25 text-amber-200 border-amber-500/40' : 'bg-amber-100/80 text-amber-900 border-amber-200/80',
+                            chipBg: isDarkMode ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/30 text-amber-200' : 'bg-white hover:bg-amber-50 border-amber-200 text-amber-900 shadow-2xs'
                           },
                           {
-                            bg: 'from-emerald-900/40 via-green-900/20 to-slate-900/60',
-                            border: 'border-emerald-500/30 hover:border-emerald-400/60',
-                            glow: 'shadow-emerald-950/30',
-                            iconBg: 'from-emerald-500 to-teal-600',
-                            accentText: 'text-emerald-300',
-                            chipBg: 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/20 text-emerald-200'
+                            bg: isDarkMode 
+                              ? 'from-emerald-950/80 via-teal-950/50 to-slate-900/90 border-emerald-500/40 shadow-[0_8px_30px_rgba(16,185,129,0.2)]' 
+                              : 'from-emerald-50 via-teal-50/70 to-white border-emerald-200 shadow-lg shadow-emerald-100/60',
+                            iconBg: 'from-emerald-500 via-teal-500 to-green-600',
+                            titleColor: isDarkMode ? 'text-white group-hover:text-emerald-200' : 'text-slate-900 group-hover:text-emerald-800',
+                            badge: isDarkMode ? 'bg-emerald-500/25 text-emerald-200 border-emerald-500/40' : 'bg-emerald-100/80 text-emerald-900 border-emerald-200/80',
+                            chipBg: isDarkMode ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-200' : 'bg-white hover:bg-emerald-50 border-emerald-200 text-emerald-900 shadow-2xs'
+                          },
+                          {
+                            bg: isDarkMode 
+                              ? 'from-blue-950/80 via-indigo-950/50 to-slate-900/90 border-blue-500/40 shadow-[0_8px_30px_rgba(59,130,246,0.2)]' 
+                              : 'from-sky-50 via-blue-50/70 to-white border-blue-200 shadow-lg shadow-blue-100/60',
+                            iconBg: 'from-blue-600 via-indigo-600 to-cyan-600',
+                            titleColor: isDarkMode ? 'text-white group-hover:text-blue-200' : 'text-slate-900 group-hover:text-blue-800',
+                            badge: isDarkMode ? 'bg-blue-500/25 text-blue-200 border-blue-500/40' : 'bg-blue-100/80 text-blue-900 border-blue-200/80',
+                            chipBg: isDarkMode ? 'bg-blue-500/15 hover:bg-blue-500/25 border-blue-500/30 text-blue-200' : 'bg-white hover:bg-blue-50 border-blue-200 text-blue-900 shadow-2xs'
                           }
                         ];
 
@@ -2112,20 +2703,21 @@ const App: React.FC = () => {
                         return (
                           <div 
                             key={cat.id}
-                            className={`relative p-4 rounded-[1.5rem] bg-gradient-to-br ${theme.bg} backdrop-blur-xl border ${theme.border} shadow-lg ${theme.glow} overflow-hidden flex flex-col justify-between transition-all hover:scale-[1.01]`}
+                            className={`relative p-5 rounded-[2rem] bg-gradient-to-br ${theme.bg} backdrop-blur-2xl border overflow-hidden flex flex-col justify-between transition-all hover:scale-[1.02] group cursor-pointer`}
+                            onClick={() => {
+                              setSelectedCategoryFilter(cat.id);
+                              setSelectedSubCategoryFilter('ALL');
+                              navigateTo('LIBRARY');
+                            }}
                           >
                             <div className="relative z-10">
-                                <div className="flex items-center gap-3.5 cursor-pointer group" onClick={() => {
-                                  setSelectedCategoryFilter(cat.id);
-                                  setSelectedSubCategoryFilter('ALL');
-                                  navigateTo('LIBRARY');
-                                }}>
-                                  <div className={`w-12 h-12 rounded-2xl bg-gradient-to-tr ${theme.iconBg} shadow-md flex items-center justify-center shrink-0 text-2xl drop-shadow-lg group-hover:scale-110 transition-transform`}>
+                                <div className="flex items-center gap-4">
+                                  <div className={`w-14 h-14 rounded-2xl bg-gradient-to-tr ${theme.iconBg} shadow-xl flex items-center justify-center shrink-0 text-3xl drop-shadow-lg group-hover:scale-110 transition-transform`}>
                                      {cat.icon || getIcon(cat.name)}
                                   </div>
                                   <div className="flex-1 min-w-0">
-                                    <h4 className={`font-black text-sm sm:text-base mb-1 leading-tight drop-shadow-sm transition-colors truncate ${isDarkMode ? 'text-white group-hover:text-blue-200' : 'text-slate-900 group-hover:text-blue-700'}`}>{cat.name}</h4>
-                                    <div className={`inline-flex px-2 py-0.5 rounded-full backdrop-blur-md text-[8.5px] font-black uppercase tracking-widest shadow-inner border ${isDarkMode ? 'bg-black/40 text-white/80 border-white/10' : 'bg-black/10 text-slate-800 border-black/10'}`}>
+                                    <h4 className={`font-black text-base sm:text-lg mb-1 leading-tight drop-shadow-xs transition-colors truncate ${theme.titleColor}`}>{cat.name}</h4>
+                                    <div className={`inline-flex px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest shadow-2xs border ${theme.badge}`}>
                                       {catQuizCount} Tests • {subCats.length > 0 ? subCats.length : 1} Topics
                                     </div>
                                   </div>
@@ -2133,7 +2725,7 @@ const App: React.FC = () => {
 
                                 {/* Sub-categories chips */}
                                 {subCats.length > 0 && (
-                                  <div className="flex flex-wrap gap-1.5 mt-3 pt-3 border-t border-white/10">
+                                  <div className={`flex flex-wrap gap-1.5 mt-4 pt-3.5 border-t ${isDarkMode ? 'border-white/10' : 'border-slate-200/80'}`}>
                                     {subCats.slice(0, 4).map(sub => {
                                       return (
                                         <button
@@ -2144,14 +2736,14 @@ const App: React.FC = () => {
                                             setSelectedSubCategoryFilter(sub.id);
                                             navigateTo('LIBRARY');
                                           }}
-                                          className={`px-2.5 py-1 rounded-lg text-[9px] font-bold ${theme.chipBg} border shadow-sm backdrop-blur-md transition-all flex items-center gap-1 group active:scale-95`}
+                                          className={`px-3 py-1 rounded-xl text-[9.5px] font-bold ${theme.chipBg} border shadow-2xs backdrop-blur-xl transition-all flex items-center gap-1 group/chip active:scale-95`}
                                         >
                                           {sub.name}
                                         </button>
                                       );
                                     })}
                                     {subCats.length > 4 && (
-                                      <span className="px-2 py-1 text-[9px] text-white/50 font-bold">+{subCats.length - 4} more</span>
+                                      <span className={`px-2 py-1 text-[9.5px] font-bold ${isDarkMode ? 'text-white/60' : 'text-slate-500'}`}>+{subCats.length - 4} more</span>
                                     )}
                                   </div>
                                 )}
@@ -2161,44 +2753,44 @@ const App: React.FC = () => {
                       })}
 
                       {categories.filter(c => !c.parentId).length === 0 && (
-                        <div className="col-span-full p-4 text-center rounded-[1.5rem] bg-white/5 backdrop-blur-md border border-dashed border-white/20 text-white/50 text-xs font-bold">
-                          <p>No categories found.</p>
+                        <div className="col-span-full p-6 text-center rounded-[2rem] bg-white/5 backdrop-blur-md border border-dashed border-white/20 text-white/60 text-xs font-bold">
+                          <p>No categories found. Click "Create Folder" above to add your first topic!</p>
                         </div>
                       )}
                     </div>
                   </div>
                   
                   {/* 2. FILE UPLOAD & IMPORT AREA */}
-                  <div id="qf_upload_section" className="mt-6 pt-2">
+                  <div id="qf_upload_section" className="mt-8 pt-2">
                     {/* Header Bar */}
-                    <div className="flex items-center justify-between mb-3 px-1">
-                      <div className="flex items-center gap-2">
-                        <div className="w-6 h-6 rounded-lg bg-gradient-to-tr from-cyan-500 to-indigo-600 flex items-center justify-center text-white shadow-md">
-                          <Zap size={13} fill="currentColor" />
+                    <div className="flex items-center justify-between mb-3.5 px-1">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-cyan-500 via-teal-500 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-cyan-500/30">
+                          <Zap size={14} fill="currentColor" />
                         </div>
-                        <h3 className="text-xs sm:text-sm font-black uppercase tracking-widest text-white/90 drop-shadow-md">
+                        <h3 className={`text-xs sm:text-sm font-black uppercase tracking-widest drop-shadow-xs ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                           CREATE & IMPORT QUIZZES
                         </h3>
                       </div>
 
                       {/* Mode Toggle Switch */}
-                      <div className="flex items-center p-1 rounded-2xl bg-black/50 border border-white/10 backdrop-blur-xl">
+                      <div className={`flex items-center p-1 rounded-2xl backdrop-blur-2xl shadow-md border ${isDarkMode ? 'bg-black/60 border-white/15' : 'bg-slate-200/80 border-slate-300'}`}>
                         <button
                           onClick={() => setShowPasteArea(false)}
-                          className={`px-3 py-1 rounded-xl text-[9px] sm:text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 ${
+                          className={`px-3.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 ${
                             !showPasteArea
-                              ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md shadow-cyan-500/25'
-                              : 'text-slate-400 hover:text-white'
+                              ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md shadow-cyan-500/30'
+                              : isDarkMode ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
-                          <Upload size={11} /> File Upload
+                          <Upload size={12} /> File Upload
                         </button>
                         <button
                           onClick={() => setShowPasteArea(true)}
                           className={`px-3 py-1 rounded-xl text-[9px] sm:text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 ${
                             showPasteArea
                               ? 'bg-gradient-to-r from-indigo-500 to-fuchsia-600 text-white shadow-md shadow-fuchsia-500/25'
-                              : 'text-slate-400 hover:text-white'
+                              : isDarkMode ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
                           <ClipboardList size={11} /> Paste Text/JSON
@@ -2302,153 +2894,681 @@ const App: React.FC = () => {
                            <FileUpload onFileSelect={handleFileSelect} isLoading={false} />
                         </div>
                         
-                        {/* Quick Action Pills */}
-                        <div className="flex flex-wrap items-center justify-center gap-2 pb-6">
+                        {/* Quick Action Buttons with High-Contrast Colors */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pb-6">
                            <button 
                              onClick={() => setShowPasteArea(true)}
-                             className="flex items-center gap-1.5 px-4 py-2 rounded-xl font-black text-[9.5px] uppercase tracking-widest transition-all shadow-md bg-gradient-to-r from-cyan-600/25 to-blue-600/25 text-cyan-200 hover:from-cyan-600/40 hover:to-blue-600/40 border border-cyan-500/30 active:scale-95"
+                             className="flex items-center justify-center gap-2 px-3.5 py-3 rounded-2xl font-black text-[10px] uppercase tracking-wider transition-all shadow-md active:scale-95 cursor-pointer bg-gradient-to-r from-cyan-500/15 via-blue-500/15 to-indigo-500/15 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/25 border border-cyan-500/40 dark:bg-cyan-950/40"
                            >
-                             <ClipboardList size={13} className="text-cyan-400" /> Direct Text Paste
+                             <ClipboardList size={15} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
+                             <span>Direct Text Paste</span>
                            </button>
                            <button 
                              onClick={loadDemoJson}
-                             className="flex items-center gap-1.5 px-4 py-2 rounded-xl font-black text-[9.5px] uppercase tracking-widest transition-all shadow-md bg-gradient-to-r from-amber-600/25 to-orange-600/25 text-amber-200 hover:from-amber-600/40 hover:to-orange-600/40 border border-amber-500/30 active:scale-95"
+                             className="flex items-center justify-center gap-2 px-3.5 py-3 rounded-2xl font-black text-[10px] uppercase tracking-wider transition-all shadow-md active:scale-95 cursor-pointer bg-gradient-to-r from-amber-500/15 via-orange-500/15 to-yellow-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-500/25 border border-amber-500/40 dark:bg-amber-950/40"
                            >
-                             <Zap size={13} className="text-amber-400" /> Load Demo Quiz
+                             <Zap size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                             <span>Load Demo Quiz</span>
                            </button>
                            <button 
                              onClick={() => setShowJsonInfo(true)}
-                             className="flex items-center gap-1.5 px-4 py-2 rounded-xl font-black text-[9.5px] uppercase tracking-widest transition-all shadow-md bg-gradient-to-r from-purple-600/25 to-fuchsia-600/25 text-fuchsia-200 hover:from-purple-600/40 hover:to-fuchsia-600/40 border border-purple-500/30 active:scale-95"
+                             className="flex items-center justify-center gap-2 px-3.5 py-3 rounded-2xl font-black text-[10px] uppercase tracking-wider transition-all shadow-md active:scale-95 cursor-pointer bg-gradient-to-r from-purple-500/15 via-fuchsia-500/15 to-pink-500/15 text-purple-800 dark:text-fuchsia-300 hover:bg-purple-500/25 border border-purple-500/40 dark:bg-purple-950/40"
                            >
-                             <Brackets size={13} className="text-fuchsia-400" /> JSON Format Guide
+                             <Brackets size={15} className="text-purple-600 dark:text-fuchsia-400 shrink-0" />
+                             <span>JSON Format Guide</span>
                            </button>
                            <button 
                              onClick={() => setShowMongoModal(true)}
-                             className="flex items-center gap-1.5 px-4 py-2 rounded-xl font-black text-[9.5px] uppercase tracking-widest transition-all shadow-md bg-gradient-to-r from-emerald-600/25 to-teal-600/25 text-emerald-200 hover:from-emerald-600/40 hover:to-teal-600/40 border border-emerald-500/30 active:scale-95"
+                             className="flex items-center justify-center gap-2 px-3.5 py-3 rounded-2xl font-black text-[10px] uppercase tracking-wider transition-all shadow-md active:scale-95 cursor-pointer bg-gradient-to-r from-emerald-500/15 via-teal-500/15 to-green-500/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/40 dark:bg-emerald-950/40"
                            >
-                             <Database size={13} className="text-emerald-400" /> MongoDB Sync
+                             <Database size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                             <span>MongoDB Sync</span>
                            </button>
                         </div>
                       </div>
                     )}
                   </div>
-
                 </div>
-              </div>
-            )}
-            {tab === 'AI_PROMPT' && (
-              <div className="animate-in fade-in slide-in-from-bottom-4 space-y-6 sm:space-y-8 max-w-2xl mx-auto pt-4 sm:pt-8">
-                 
-                 <div className="text-center space-y-2 mb-6 sm:mb-8">
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-[2rem] bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center mx-auto shadow-xl shadow-blue-500/20 mb-4 sm:mb-6">
-                       <Sparkles size={36} className="sm:w-10 sm:h-10" />
-                    </div>
-                    <h2 className="text-2xl sm:text-3xl font-black tracking-tight dark:text-white uppercase">AI Quiz Forge</h2>
-                    <p className="text-xs sm:text-sm font-bold tracking-wide text-slate-500 dark:text-slate-400">Transform any topic into an interactive learning session instantly.</p>
-                 </div>
 
-                 <div className={`p-6 sm:p-8 rounded-[2.5rem] sm:rounded-[3rem] border shadow-2xl ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'}`}>
-                    <div className="space-y-8 sm:space-y-10">
-                       
-                       {/* Generation Language Selector */}
-                       <div className="space-y-4">
-                          <div className="flex items-center justify-between">
-                             <label className="text-xs sm:text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                               <Globe size={16} className="text-blue-500" /> Language
-                             </label>
-                             <span className="text-[10px] font-bold text-blue-600 bg-blue-50 dark:bg-blue-900/30 px-2 py-1 rounded-md">AI Active</span>
-                          </div>
-                          <div className="grid grid-cols-3 gap-2 sm:gap-4">
-                             {['English', 'Hindi', 'Mixed (Hinglish)'].map(lang => (
-                                <button
-                                   key={lang}
-                                   onClick={() => { setAiLanguage(lang); saveUserSettingsToMongo({ aiLanguage: lang }); }}
-                                   className={`p-2.5 sm:p-3 rounded-[1.25rem] text-[10px] sm:text-sm font-bold transition-all border-2 flex items-center justify-center text-center leading-tight ${
-                                     aiLanguage === lang 
-                                       ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 border-blue-500 shadow-sm' 
-                                       : isDarkMode 
-                                         ? 'bg-transparent text-slate-400 border-slate-800 hover:border-slate-700 hover:bg-slate-800/50' 
-                                         : 'bg-transparent text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
-                                   }`}
-                                >
-                                   {lang}
-                                </button>
-                             ))}
-                          </div>
-                       </div>
+                {/* Right Column (4 cols): Quick AI Forge, Target Stats, Vault Preview */}
+                <div className="hidden lg:flex flex-col lg:col-span-4 space-y-5">
+                   {/* 1. Quick AI Rapid Forge Widget */}
+                   <div className={`p-5 rounded-[2rem] border shadow-xl relative overflow-hidden ${
+                     isDarkMode ? 'bg-gradient-to-br from-slate-900/90 via-indigo-950/40 to-slate-900/90 border-indigo-500/30' : 'bg-white border-indigo-100 shadow-indigo-100'
+                   }`}>
+                      <div className="flex items-center justify-between mb-3">
+                         <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-500/30">
+                               <Sparkles size={16} />
+                            </div>
+                            <div>
+                               <h4 className="text-xs font-black uppercase tracking-wider">Quick AI Forge</h4>
+                               <p className="text-[10px] text-slate-400">Generate MCQs instantly</p>
+                            </div>
+                         </div>
+                         <button
+                           onClick={() => navigateTo('AI_PROMPT')}
+                           className="text-[10px] font-black text-blue-500 hover:text-blue-400 uppercase tracking-wider flex items-center gap-0.5"
+                         >
+                           Open Studio <ArrowRight size={10} />
+                         </button>
+                      </div>
 
-                       {/* Generation Difficulty Selector */}
-                       <div className="space-y-4">
-                          <label className="text-xs sm:text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                            <ShieldCheck size={16} className="text-emerald-500" /> Difficulty Level
-                          </label>
-                          <div className="grid grid-cols-3 gap-2 sm:gap-4">
-                             {[
-                               { id: 'easy', label: 'Easy', desc: 'Basic recall' },
-                               { id: 'medium', label: 'Medium', desc: 'Understand' },
-                               { id: 'hard', label: 'Hard', desc: 'Deep analysis' }
-                             ].map(diff => (
-                                <button
-                                   key={diff.id}
-                                   onClick={() => { setQuizDifficulty(diff.id as any); saveUserSettingsToMongo({ quizDifficulty: diff.id }); }}
-                                   className={`p-2.5 sm:p-5 rounded-2xl sm:rounded-3xl text-center sm:text-left transition-all border-2 ${
-                                     quizDifficulty === diff.id 
-                                       ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400 border-emerald-500 shadow-sm' 
-                                       : isDarkMode 
-                                         ? 'bg-transparent text-slate-400 border-slate-800 hover:border-slate-700 hover:bg-slate-800/50' 
-                                         : 'bg-transparent text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
-                                   }`}
-                                >
-                                   <div className="text-[10px] sm:text-sm font-black uppercase tracking-wider mb-0.5 sm:mb-1.5">{diff.label}</div>
-                                   <div className={`text-[8px] sm:text-xs font-medium leading-tight sm:leading-relaxed ${quizDifficulty === diff.id ? 'text-emerald-600/80 dark:text-emerald-400/80' : 'text-slate-500'}`}>{diff.desc}</div>
-                                </button>
-                             ))}
-                          </div>
-                       </div>
+                      <div className="space-y-3">
+                         <textarea
+                            value={aiPrompt}
+                            onChange={(e) => setAiPrompt(e.target.value)}
+                            placeholder="Enter any exam topic (e.g. Modern Indian History, Newton Laws, React Hooks)..."
+                            className={`w-full h-24 p-3 rounded-xl border text-xs font-medium resize-none outline-none focus:ring-2 focus:ring-blue-500/30 transition-all ${
+                              isDarkMode ? 'bg-slate-950/80 border-slate-800 text-white placeholder-slate-600' : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400'
+                            }`}
+                         />
 
-                       {/* Topic Input */}
-                       <div className="space-y-4">
-                          <label className="text-xs sm:text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                             <Sparkles size={16} className="text-indigo-500" /> Topic or Material
-                          </label>
-                          <textarea 
-                             value={aiPrompt} 
-                             onChange={(e) => setAiPrompt(e.target.value)} 
-                             placeholder="e.g. History of the Roman Empire, Basics of React Hooks, Solar System..." 
-                             className={`w-full h-32 sm:h-40 p-5 sm:p-6 border-2 rounded-[2rem] focus:ring-4 focus:ring-blue-500/20 outline-none text-sm sm:text-base font-medium transition-all resize-none ${
-                               isDarkMode 
-                                 ? 'bg-slate-950 border-slate-800 text-white focus:border-blue-500 placeholder-slate-600' 
-                                 : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-500 placeholder-slate-400'
-                             }`} 
-                          />
-                       </div>
+                         {/* Language quick toggle */}
+                         <div className="flex items-center gap-1.5">
+                            {['English', 'Hindi', 'Mixed (Hinglish)'].map(l => (
+                               <button
+                                 key={l}
+                                 onClick={() => { setAiLanguage(l); saveUserSettingsToMongo({ aiLanguage: l }); }}
+                                 className={`flex-1 py-1 px-1.5 rounded-lg text-[9px] font-bold border transition-all text-center ${
+                                   aiLanguage === l
+                                     ? 'bg-blue-500 text-white border-blue-500 shadow-xs'
+                                     : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600'
+                                 }`}
+                               >
+                                 {l === 'Mixed (Hinglish)' ? 'Hinglish' : l}
+                               </button>
+                            ))}
+                         </div>
 
-                       <button 
-                          onClick={handleAiQuizGenerate} 
-                          disabled={!aiPrompt.trim()} 
-                          className="w-full py-4 sm:py-5 bg-blue-600 hover:bg-blue-700 text-white rounded-[2rem] font-black text-xs sm:text-sm uppercase tracking-widest shadow-xl shadow-blue-500/20 active:scale-95 transition-all disabled:opacity-50 disabled:shadow-none flex items-center justify-center gap-3"
-                       >
-                          <Zap size={18} fill="currentColor" className={aiPrompt.trim() ? "text-amber-400" : ""} />
-                          Launch Forge Session
-                       </button>
-                    </div>
-                 </div>
-              </div>
-            )}
+                         {/* Quick prompt tags */}
+                         <div className="flex flex-wrap gap-1 pt-0.5">
+                            {['SSC CGL GS', 'NCERT Physics', 'Constitution Articles', 'JavaScript Core'].map(t => (
+                               <button
+                                 key={t}
+                                 onClick={() => setAiPrompt(t)}
+                                 className={`text-[9px] px-2 py-0.5 rounded-md border transition-all ${
+                                   isDarkMode ? 'bg-slate-800/60 hover:bg-slate-700 border-slate-700 text-slate-300' : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-600'
+                                 }`}
+                               >
+                                 + {t}
+                               </button>
+                            ))}
+                         </div>
+
+                         <button
+                            onClick={handleAiQuizGenerate}
+                            disabled={!aiPrompt.trim()}
+                            className="w-full py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-blue-500/20 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+                         >
+                            <Zap size={14} fill="currentColor" className="text-amber-300" />
+                            Forge Quiz Now ({aiQuestionCount} MCQs)
+                         </button>
+                      </div>
+                   </div>
+
+                   {/* 2. Saved Tough Questions Vault Quick Access */}
+                   <div className={`p-5 rounded-[2rem] border shadow-md ${
+                     isDarkMode ? 'bg-slate-900/80 border-slate-800' : 'bg-white border-slate-200'
+                   }`}>
+                      <div className="flex items-center justify-between mb-3">
+                         <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-md shadow-amber-500/30">
+                               <Bookmark size={15} />
+                            </div>
+                            <div>
+                               <h4 className="text-xs font-black uppercase tracking-wider">Saved Vault</h4>
+                               <p className="text-[10px] text-slate-400">{bookmarks.length} tricky questions bookmarked</p>
+                            </div>
+                         </div>
+                         <button
+                           onClick={() => navigateTo('SAVED')}
+                           className="text-[10px] font-black text-amber-500 hover:text-amber-400 uppercase tracking-wider flex items-center gap-0.5"
+                         >
+                           View <ArrowRight size={10} />
+                         </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                        Practice and master high-yield questions you marked during test sessions for rapid last-minute revision.
+                      </p>
+                      <button
+                        onClick={() => navigateTo('SAVED')}
+                        className={`mt-3 w-full py-2 rounded-xl border font-black text-[10px] uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 ${
+                          isDarkMode ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200 border-slate-700' : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+                        }`}
+                      >
+                        <BookmarkCheck size={13} className="text-amber-500" /> Open Revision Vault
+                      </button>
+                   </div>
+
+                   {/* 3. Storage & Offline Sync Health Card */}
+                   <div className={`p-5 rounded-[2rem] border shadow-md ${
+                     isDarkMode ? 'bg-slate-900/80 border-slate-800' : 'bg-white border-slate-200'
+                   }`}>
+                      <div className="flex items-center justify-between mb-3">
+                         <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-md shadow-emerald-500/30">
+                               <HardDrive size={15} />
+                            </div>
+                            <div>
+                               <h4 className="text-xs font-black uppercase tracking-wider">Device & Sync</h4>
+                               <p className="text-[10px] text-slate-400">Offline caching & Cloud</p>
+                            </div>
+                         </div>
+                         <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                      </div>
+                      
+                      <div className="space-y-2 text-xs">
+                         <div className="flex items-center justify-between p-2 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/50">
+                            <span className="text-[10.5px] font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                              <Smartphone size={12} className="text-blue-400" /> Phone Cache
+                            </span>
+                            <span className="text-[10px] font-black text-emerald-400">
+                              {storagePermissionGranted ? 'Offline Active' : 'Cache Ready'}
+                            </span>
+                         </div>
+                         <div className="flex items-center justify-between p-2 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/50">
+                            <span className="text-[10.5px] font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                              <Database size={12} className="text-emerald-400" /> MongoDB Sync
+                            </span>
+                            <span className={`text-[10px] font-black ${mongoDbStatus?.connected ? 'text-emerald-400' : 'text-amber-400'}`}>
+                              {mongoDbStatus?.connected ? 'Live Online' : 'Local Mode'}
+                            </span>
+                         </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 mt-3">
+                         <button
+                           onClick={() => setShowPhoneStorageModal(true)}
+                           className="py-1.5 px-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-[9px] uppercase tracking-wider border border-slate-200 dark:border-slate-700 text-center"
+                         >
+                           Manage Cache
+                         </button>
+                         <button
+                           onClick={() => setShowMongoModal(true)}
+                           className="py-1.5 px-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-bold text-[9px] uppercase tracking-wider border border-emerald-300 dark:border-emerald-700/50 text-center"
+                         >
+                           Sync Cloud
+                         </button>
+                      </div>
+                   </div>
+                </div>
+             </div>
+
+            </div>
+          </div>
+        )}
+
+        {tab === 'AI_PROMPT' && (
+          <div className="animate-in fade-in slide-in-from-bottom-3 space-y-4 sm:space-y-6 w-full max-w-7xl mx-auto pt-1 sm:pt-3 px-3 sm:px-6 lg:px-8 pb-20">
+             {/* Studio Header - Modern Tech Slate/Emerald Theme */}
+             <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-slate-900 border border-slate-800 text-white p-4 sm:p-7 shadow-xl">
+                <div className="absolute -right-12 -top-12 w-48 h-48 sm:w-64 sm:h-64 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
+                <div className="absolute right-1/3 -bottom-12 w-40 h-40 bg-emerald-500/10 rounded-full blur-2xl pointer-events-none" />
+                
+                <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-6">
+                   <div className="flex items-center gap-3 sm:gap-4">
+                      <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-emerald-500 text-white flex items-center justify-center shadow-md shadow-indigo-500/20 shrink-0">
+                         <Sparkles size={24} className="text-amber-300" />
+                      </div>
+                      <div>
+                         <div className="flex items-center gap-2 flex-wrap">
+                            <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white uppercase">AI Quiz Forge</h2>
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[9px] font-black uppercase tracking-wider flex items-center gap-1">
+                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                               Gemini 2.5 Flash Active
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 border border-blue-500/30 text-[9px] font-bold uppercase tracking-wider">
+                               Bilingual Enabled
+                            </span>
+                         </div>
+                         <p className="text-xs sm:text-sm text-slate-300 mt-1 max-w-2xl font-normal leading-relaxed">
+                            Generate strictly relevant, syllabus-accurate MCQs with Hindi & English bilingual statements and detailed explanations.
+                         </p>
+                      </div>
+                   </div>
+
+                   <div className="hidden md:flex items-center gap-2 shrink-0">
+                      <div className="px-3 py-1.5 rounded-xl bg-slate-800/90 border border-slate-700/80 text-slate-300 font-semibold text-xs flex items-center gap-2">
+                         <Zap size={14} className="text-amber-400" /> 100% Topic Grounded
+                      </div>
+                   </div>
+                </div>
+             </div>
+
+             {/* Studio 2-Column Responsive Layout */}
+             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
+                {/* Left Column (lg:col-span-7): Generation Controls */}
+                <div className="lg:col-span-7 space-y-4 sm:space-y-6">
+                   <div className={`p-4 sm:p-6 rounded-2xl sm:rounded-3xl border shadow-sm transition-colors ${isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200/90'}`}>
+                      <div className="space-y-4 sm:space-y-5">
+                         {/* Language Selection */}
+                         <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                               <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                                 <Globe size={15} className="text-indigo-500" /> Language / भाषा
+                               </label>
+                               <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800">
+                                 Recommended: Bilingual
+                               </span>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                               {[
+                                 { id: 'Bilingual (Hindi + English)', label: 'Bilingual', sub: 'हिंदी + English', icon: '🌐' },
+                                 { id: 'Hindi', label: 'Hindi Only', sub: 'केवल हिंदी', icon: '🇮🇳' },
+                                 { id: 'English', label: 'English Only', sub: 'Pure English', icon: '🇬🇧' },
+                                 { id: 'Mixed (Hinglish)', label: 'Hinglish', sub: 'Mixed Explanations', icon: '🗣️' }
+                               ].map(lang => (
+                                  <button
+                                     key={lang.id}
+                                     type="button"
+                                     onClick={() => { setAiLanguage(lang.id); saveUserSettingsToMongo({ aiLanguage: lang.id }); }}
+                                     className={`p-2.5 sm:p-3 rounded-xl sm:rounded-2xl text-left transition-all border flex flex-col justify-between ${
+                                       aiLanguage === lang.id 
+                                         ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-100 border-indigo-500 ring-2 ring-indigo-500/20 shadow-xs' 
+                                         : isDarkMode 
+                                           ? 'bg-slate-950/40 text-slate-400 border-slate-800 hover:border-slate-700 hover:bg-slate-800/40' 
+                                           : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-100/70'
+                                     }`}
+                                  >
+                                     <div className="flex items-center justify-between">
+                                       <span className="text-sm">{lang.icon}</span>
+                                       {aiLanguage === lang.id && (
+                                         <span className="w-2 h-2 rounded-full bg-indigo-600 dark:bg-indigo-400" />
+                                       )}
+                                     </div>
+                                     <div className="mt-1">
+                                       <div className="text-xs font-bold leading-tight">{lang.label}</div>
+                                       <div className="text-[10px] text-slate-400 dark:text-slate-400 leading-tight mt-0.5">{lang.sub}</div>
+                                     </div>
+                                  </button>
+                               ))}
+                            </div>
+                         </div>
+
+                         {/* Difficulty Level */}
+                         <div className="space-y-2">
+                            <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                              <ShieldCheck size={15} className="text-emerald-500" /> Difficulty Level / स्तर
+                            </label>
+                            <div className="grid grid-cols-3 gap-2">
+                               {[
+                                 { id: 'easy', label: 'Easy', desc: 'Direct recall' },
+                                 { id: 'medium', label: 'Medium', desc: 'Standard exam' },
+                                 { id: 'hard', label: 'Hard', desc: 'Analytical & tricky' }
+                               ].map(diff => (
+                                  <button
+                                     key={diff.id}
+                                     type="button"
+                                     onClick={() => { setQuizDifficulty(diff.id as any); saveUserSettingsToMongo({ quizDifficulty: diff.id }); }}
+                                     className={`p-2.5 sm:p-3 rounded-xl sm:rounded-2xl text-left transition-all border ${
+                                       quizDifficulty === diff.id 
+                                         ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 border-emerald-500 ring-2 ring-emerald-500/20 shadow-xs' 
+                                         : isDarkMode 
+                                           ? 'bg-slate-950/40 text-slate-400 border-slate-800 hover:border-slate-700' 
+                                           : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                                     }`}
+                                  >
+                                     <div className="text-xs font-black uppercase tracking-wider mb-0.5">{diff.label}</div>
+                                     <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">{diff.desc}</div>
+                                  </button>
+                               ))}
+                            </div>
+                         </div>
+
+                         {/* Number of Questions Selector */}
+                         <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                               <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                                 <Timer size={15} className="text-amber-500" /> Number of MCQs / प्रश्न संख्या
+                               </label>
+                               <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800">
+                                 Selected: {aiQuestionCount}
+                               </span>
+                            </div>
+                            <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+                               {[5, 10, 15, 20, 25].map(cnt => (
+                                  <button
+                                     key={cnt}
+                                     type="button"
+                                     onClick={() => setAiQuestionCount(cnt)}
+                                     className={`py-2 px-1 rounded-xl text-xs font-black transition-all border text-center ${
+                                       aiQuestionCount === cnt
+                                         ? 'bg-amber-500 text-white border-amber-500 shadow-xs ring-2 ring-amber-400/30'
+                                         : isDarkMode
+                                           ? 'bg-slate-950/40 text-slate-400 border-slate-800 hover:border-slate-700'
+                                           : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                                     }`}
+                                  >
+                                     {cnt} Qs
+                                  </button>
+                               ))}
+                            </div>
+                         </div>
+
+                         {/* Topic Input Textarea */}
+                         <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                               <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                                  <Sparkles size={15} className="text-indigo-500" /> Topic or Study Prompt
+                               </label>
+                               {aiPrompt && (
+                                 <button 
+                                   type="button"
+                                   onClick={() => setAiPrompt('')}
+                                   className="text-[10px] font-bold text-slate-400 hover:text-rose-500 uppercase transition-colors"
+                                 >
+                                   Clear
+                                 </button>
+                               )}
+                            </div>
+                            <div className="relative">
+                               <textarea 
+                                  value={aiPrompt} 
+                                  onChange={(e) => setAiPrompt(e.target.value)} 
+                                  placeholder="e.g. SSC CGL 2024 Ancient History Gupta Empire, Class 10 Physics Electricity, Indian Constitution Articles 14 to 32, React 19..." 
+                                  className={`w-full h-28 sm:h-32 p-3 sm:p-4 border rounded-xl sm:rounded-2xl focus:ring-4 focus:ring-indigo-500/20 outline-none text-xs sm:text-sm font-medium transition-all resize-none ${
+                                    isDarkMode 
+                                      ? 'bg-slate-950 border-slate-800 text-white focus:border-indigo-500 placeholder-slate-600' 
+                                      : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-indigo-500 placeholder-slate-400'
+                                  }`} 
+                               />
+                               <div className="absolute bottom-2.5 right-3 text-[10px] font-mono text-slate-400 pointer-events-none">
+                                 {aiPrompt.length} chars
+                               </div>
+                            </div>
+
+                            {/* Smart Hindi Prompt Detection Toast */}
+                            {(/[\u0900-\u097F]/.test(aiPrompt) || /in hindi|हिंदी में|हिन्दी में/i.test(aiPrompt)) && (
+                              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center gap-2 text-[11px] text-amber-800 dark:text-amber-300 font-medium">
+                                <span className="text-sm">🇮🇳</span>
+                                <span>
+                                  <strong>हिंदी प्रॉम्प्ट डिटेक्ट हुआ:</strong> क्विज द्विभाषी (हिंदी व अंग्रेजी) में निर्मित होगा ताकि आप दोनों भाषाओं में प्रश्न व समाधान देख सकें।
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Quick Topic Suggestion Chips */}
+                            <div className="space-y-1.5 pt-1">
+                               <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                                 Quick Suggestions (Click to Fill):
+                               </div>
+                               <div className="flex flex-wrap gap-1.5">
+                                 {[
+                                   { label: 'SSC CGL: Modern Freedom Struggle', lang: 'Bilingual (Hindi + English)' },
+                                   { label: 'Indian Polity: Fundamental Rights Articles', lang: 'Bilingual (Hindi + English)' },
+                                   { label: 'Railway NTPC: Human Biology & Diseases', lang: 'Hindi' },
+                                   { label: 'Physics: Newton Laws & Gravity Numerical', lang: 'Bilingual (Hindi + English)' },
+                                   { label: 'Banking: RBI Monetary Policy & Repo Rate', lang: 'English' },
+                                   { label: 'Geography: Indian Rivers & Dams', lang: 'Bilingual (Hindi + English)' }
+                                 ].map(topic => (
+                                   <button
+                                     key={topic.label}
+                                     type="button"
+                                     onClick={() => {
+                                       setAiPrompt(topic.label);
+                                       if (topic.lang) setAiLanguage(topic.lang);
+                                     }}
+                                     className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold transition-all border ${
+                                       isDarkMode 
+                                         ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-700' 
+                                         : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                                     }`}
+                                   >
+                                     + {topic.label}
+                                   </button>
+                                 ))}
+                               </div>
+                            </div>
+                         </div>
+
+                         {/* Launch Forge Session Button */}
+                         <button 
+                            type="button"
+                            onClick={handleAiQuizGenerate} 
+                            disabled={!aiPrompt.trim()} 
+                            className="w-full py-3.5 sm:py-4 bg-gradient-to-r from-blue-600 via-indigo-600 to-emerald-600 hover:from-blue-500 hover:to-emerald-500 text-white rounded-xl sm:rounded-2xl font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg shadow-indigo-500/20 active:scale-98 transition-all disabled:opacity-50 disabled:shadow-none flex items-center justify-center gap-2 cursor-pointer"
+                         >
+                            <Zap size={16} fill="currentColor" className={aiPrompt.trim() ? "text-amber-300" : ""} />
+                            <span>Forge Quiz Session ({aiQuestionCount} MCQs)</span>
+                         </button>
+                      </div>
+                   </div>
+                </div>
+
+                {/* Right Column (lg:col-span-5): Exam Presets & AI Assistant */}
+                <div className="lg:col-span-5 space-y-6">
+                   {/* Preset Exam Templates */}
+                   <div className={`p-5 sm:p-6 rounded-[2rem] border shadow-lg ${isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-100'}`}>
+                      <div className="flex items-center gap-2 mb-4">
+                         <div className="w-7 h-7 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center font-bold">
+                            📚
+                         </div>
+                         <div>
+                            <h3 className="text-sm font-black uppercase tracking-tight">Popular Exam Packs</h3>
+                            <p className="text-[10px] text-slate-400">1-click to auto-fill syllabus & difficulty</p>
+                         </div>
+                      </div>
+
+                      <div className="space-y-2.5">
+                         {[
+                           {
+                             icon: '🏛️',
+                             title: 'SSC CGL & CHSL',
+                             desc: 'General Intelligence, Reasoning & Quant',
+                             prompt: 'SSC CGL Previous Year Exam Questions: Mixed Reasoning, General Awareness, and Quantitative Aptitude with full Hindi-English explanations',
+                             lang: 'Mixed (Hinglish)',
+                             diff: 'medium',
+                             count: 15
+                            },
+                           {
+                             icon: '🚆',
+                             title: 'Railway NTPC & Group D',
+                             desc: 'General Science, Physics, Chemistry & Biology',
+                             prompt: 'Railway RRB NTPC General Science: Physics formulas, Chemistry reactions, and Human Biology NCERT level questions',
+                             lang: 'Hindi',
+                             diff: 'medium',
+                             count: 10
+                           },
+                           {
+                             icon: '🏦',
+                             title: 'Banking & IBPS PO',
+                             desc: 'Banking Awareness, Financial Terms & Economy',
+                             prompt: 'Banking Exam PO & Clerk: Monetary Policy, RBI guidelines, Inflation, Financial Awareness and Economic terms',
+                             lang: 'English',
+                             diff: 'hard',
+                             count: 10
+                           },
+                           {
+                             icon: '💻',
+                             title: 'CS & Web Engineering',
+                             desc: 'Data Structures, JavaScript & Database SQL',
+                             prompt: 'Computer Science Core: Data Structures (Arrays, Trees, Graphs), SQL queries, and JavaScript Event Loop interview MCQs',
+                             lang: 'English',
+                             diff: 'medium',
+                             count: 10
+                           }
+                         ].map((preset, pIdx) => (
+                           <div
+                             key={pIdx}
+                             onClick={() => {
+                               setAiPrompt(preset.prompt);
+                               setAiLanguage(preset.lang as any);
+                               setQuizDifficulty(preset.diff as any);
+                               setAiQuestionCount(preset.count);
+                             }}
+                             className={`p-3 rounded-xl border transition-all cursor-pointer group hover:scale-[1.01] ${
+                               isDarkMode
+                                 ? 'bg-slate-950/60 border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40'
+                                 : 'bg-slate-50 border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/40'
+                             }`}
+                           >
+                             <div className="flex items-center justify-between gap-2">
+                               <div className="flex items-center gap-2.5">
+                                 <span className="text-xl group-hover:scale-110 transition-transform">{preset.icon}</span>
+                                 <div>
+                                   <div className="text-xs font-black group-hover:text-blue-500 transition-colors">{preset.title}</div>
+                                   <div className="text-[10px] text-slate-400">{preset.desc}</div>
+                                 </div>
+                               </div>
+                               <span className="px-2 py-0.5 rounded text-[8.5px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-500 border border-blue-500/20 shrink-0">
+                                 Load
+                               </span>
+                             </div>
+                           </div>
+                         ))}
+                      </div>
+                   </div>
+
+                   {/* Pro Prompting Tips */}
+                   <div className={`p-5 rounded-[2rem] border ${isDarkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-blue-50/50 border-blue-200'}`}>
+                      <h4 className="text-xs font-black uppercase tracking-wider text-blue-500 mb-2 flex items-center gap-1.5">
+                        <Sparkles size={14} /> AI Forge Pro Tips
+                      </h4>
+                      <ul className="text-[11px] text-slate-500 dark:text-slate-400 space-y-1.5 leading-relaxed list-disc list-inside">
+                        <li>Mention the exact exam name (e.g. <em>"UPSC Prelims 2024"</em>) for standard PYP patterns.</li>
+                        <li>Request step-by-step mathematical solutions by including <em>"with numerical formulas"</em>.</li>
+                        <li>Select <strong>Mixed (Hinglish)</strong> for natural bilingual question-and-explanation formats.</li>
+                      </ul>
+                   </div>
+
+                   {/* Document Dropzone Shortcut */}
+                   <div className={`p-4 rounded-[2rem] border border-dashed text-center ${isDarkMode ? 'border-slate-800 bg-slate-950/40' : 'border-slate-300 bg-slate-50'}`}>
+                      <FileType size={22} className="mx-auto text-cyan-500 mb-1.5" />
+                      <div className="text-xs font-black">Have a PDF or Textbook Chapter?</div>
+                      <p className="text-[10px] text-slate-400 mb-3">Upload your PDF or notes directly to extract MCQs automatically.</p>
+                      <button
+                        onClick={() => {
+                          navigateTo('HOME');
+                          setTimeout(() => {
+                            const el = document.getElementById('qf_upload_section');
+                            if (el) el.scrollIntoView({ behavior: 'smooth' });
+                          }, 150);
+                        }}
+                        className="px-4 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-black text-[10px] uppercase tracking-wider transition-all shadow-sm"
+                      >
+                        Go to PDF Scanner
+                      </button>
+                   </div>
+                </div>
+             </div>
+          </div>
+        )}
 
             {tab === 'LIBRARY' && (
-               <div className="animate-in slide-in-from-bottom-4 pt-0">
+               <div 
+                 className="pt-0"
+                 onClick={(e) => {
+                   if (isBulkSelectMode && e.target === e.currentTarget) {
+                     setIsBulkSelectMode(false);
+                     setSelectedQuizIds([]);
+                   }
+                 }}
+               >
                   {selectedCategoryFilter === 'ALL' && (
                      <>
-                        <div className="flex flex-col gap-2 mb-3">
-                    {/* Dynamic Real-time Test Search Bar - Placed at the very top */}
+                        <div className="flex flex-col gap-2.5 mb-3">
+                    {/* Header Bar with Multi-select Toggle and New Folder */}
+                    <div className="flex items-center justify-between gap-2 flex-nowrap overflow-x-auto pb-1 sm:pb-0">
+                      <div className="min-w-0">
+                        <h2 className="text-[11px] sm:text-sm font-black uppercase tracking-tight flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
+                          <span className="p-1 rounded-lg bg-gradient-to-tr from-blue-600 to-indigo-600 text-white shadow-sm shrink-0">
+                            <LayoutGrid size={13} />
+                          </span>
+                          <span className="truncate">Practice Vault & Library</span>
+                          <span className="text-[9px] text-slate-400 font-bold tracking-normal normal-case ml-1 truncate">
+                            ({library.length} Tests Saved &bull; {storagePermissionGranted ? 'Phone Storage Active' : 'Offline Ready'})
+                          </span>
+                        </h2>
+                      </div>
+
+                      {isBulkSelectMode && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => {
+                              setIsBulkSelectMode(false);
+                              setSelectedQuizIds([]);
+                            }}
+                            className="px-3 py-1.5 rounded-xl text-[9px] font-black uppercase tracking-wider bg-emerald-600 text-white shadow-xs"
+                          >
+                            Done ({selectedQuizIds.length})
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Bulk Selection Action Toolbar */}
+                    {isBulkSelectMode && (
+                      <div className="p-2.5 rounded-2xl bg-gradient-to-r from-emerald-950/80 via-teal-950/80 to-slate-900 border border-emerald-500/40 shadow-lg animate-in fade-in slide-in-from-top-2 flex flex-wrap items-center justify-between gap-2 text-white">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-emerald-500 text-white font-black text-xs flex items-center justify-center shadow-xs">
+                            {selectedQuizIds.length}
+                          </span>
+                          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-200">
+                            {selectedQuizIds.length === 1 ? '1 Quiz Selected' : `${selectedQuizIds.length} Quizzes Selected`}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            onClick={() => {
+                              const allIds = library.map(q => q.id);
+                              handleSelectAllQuizzes(allIds);
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-[8.5px] font-black uppercase tracking-wider bg-white/10 hover:bg-white/20 transition-all border border-white/10"
+                          >
+                            {selectedQuizIds.length === library.length ? 'Deselect All' : 'Select All'}
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              if (selectedQuizIds.length === 0) {
+                                setSuccessMessage("Please select at least 1 quiz to move.");
+                                setTimeout(() => setSuccessMessage(null), 2500);
+                                return;
+                              }
+                              setShowBulkMoveModal(true);
+                            }}
+                            disabled={selectedQuizIds.length === 0}
+                            className="px-3 py-1 rounded-lg text-[8.5px] font-black uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-all shadow-sm flex items-center gap-1"
+                          >
+                            <FolderPlus size={10} /> Move to Folder
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              if (selectedQuizIds.length === 0) return;
+                              if (window.confirm(`Delete ${selectedQuizIds.length} selected quizzes?`)) {
+                                handleBulkDeleteQuizzes();
+                              }
+                            }}
+                            disabled={selectedQuizIds.length === 0}
+                            className="px-2.5 py-1 rounded-lg text-[8.5px] font-black uppercase tracking-wider bg-red-600/80 hover:bg-red-600 disabled:opacity-40 text-white transition-all flex items-center gap-1"
+                          >
+                            <Trash2 size={10} /> Delete
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setIsBulkSelectMode(false);
+                              setSelectedQuizIds([]);
+                            }}
+                            className="px-2 py-1 rounded-lg text-[8.5px] font-black uppercase tracking-wider bg-slate-800 text-slate-300 hover:text-white"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Dynamic Real-time Test Search Bar */}
                     <div className="relative w-full">
                       <input
                         type="text"
                         value={librarySearchQuery}
                         onChange={(e) => setLibrarySearchQuery(e.target.value)}
                         placeholder="Search tests by name..."
-                        className={`w-full pl-10 pr-8 py-2 rounded-lg text-xs font-bold outline-none border backdrop-blur-md shadow-xs transition-all ${
+                        className={`w-full pl-10 pr-8 py-2 rounded-xl text-xs font-bold outline-none border backdrop-blur-md shadow-xs transition-all ${
                           isDarkMode 
                             ? 'bg-slate-900 border-slate-800 text-white placeholder-slate-500 focus:border-blue-500/80 focus:ring-1 focus:ring-blue-500/20' 
                             : 'bg-white border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/10'
@@ -2467,152 +3587,226 @@ const App: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between w-full">
-                        <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-400">Practice Vault</h3>
-                        <button
-                          onClick={() => {
-                            setNewFolderParentId('');
-                            setShowCreateFolderModal(true);
-                          }}
-                          className={`text-[9px] font-black uppercase tracking-widest px-2.5 py-1.5 rounded-lg border flex items-center gap-1 transition-all shadow-xs ${
-                            isDarkMode
-                              ? 'text-emerald-300 hover:text-white bg-emerald-950/45 hover:bg-emerald-900/60 border-emerald-500/30'
-                              : 'text-emerald-700 hover:text-emerald-950 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
-                          }`}
-                        >
-                          <FolderPlus size={11} /> Create Folder
-                        </button>
-                      </div>
-
-                      {/* Main Category Filter Pills */}
-                      <div className="flex items-center gap-1.5 overflow-x-auto w-full pb-1 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-                        <button 
-                          onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }} 
-                          className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap ${selectedCategoryFilter === 'ALL' ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs border-transparent' : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
-                        >
-                          📂 All folders
-                        </button>
-                        {categories.filter(c => !c.parentId).map(c => (
+                    {/* Main Category Filter Pills */}
+                    <div className="flex items-center gap-1.5 overflow-x-auto w-full pb-1 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+                      <button 
+                        onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }} 
+                        className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap ${selectedCategoryFilter === 'ALL' ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs border-transparent' : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                      >
+                        📂 All folders ({library.length})
+                      </button>
+                      {categories.filter(c => !c.parentId).map(c => {
+                        const count = library.filter(q => q.categoryId === c.id).length;
+                        return (
                           <button 
                             key={c.id} 
                             onClick={() => { setSelectedCategoryFilter(c.id); setSelectedSubCategoryFilter('ALL'); }} 
-                            className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap ${selectedCategoryFilter === c.id ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs border-transparent' : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                            className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap flex items-center gap-1 ${selectedCategoryFilter === c.id ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs border-transparent' : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
                           >
-                            {c.icon || '📁'} {c.name}
+                            <span>{c.icon || '📁'}</span>
+                            <span>{c.name}</span>
+                            <span className="opacity-60 text-[8px]">({count})</span>
                           </button>
-                        ))}
-                      </div>
+                        );
+                      })}
                     </div>
-
-                    {/* Sub-Category Filter Pills if Main Category selected */}
-                    {selectedCategoryFilter !== 'ALL' && categories.filter(c => c.parentId === selectedCategoryFilter).length > 0 && (
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-                        <button 
-                          onClick={() => setSelectedSubCategoryFilter('ALL')} 
-                          className={`px-2.5 py-1 rounded-md text-[9.5px] font-extrabold transition-all whitespace-nowrap ${selectedSubCategoryFilter === 'ALL' ? 'bg-blue-600 text-white shadow-3xs' : isDarkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-700'}`}
-                        >
-                          All Subfolders
-                        </button>
-                        {categories.filter(c => c.parentId === selectedCategoryFilter).map(sub => (
-                          <button 
-                            key={sub.id} 
-                            onClick={() => setSelectedSubCategoryFilter(sub.id)} 
-                            className={`px-2.5 py-1 rounded-md text-[9.5px] font-extrabold transition-all whitespace-nowrap ${selectedSubCategoryFilter === sub.id ? 'bg-blue-600 text-white shadow-3xs' : isDarkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-700'}`}
-                          >
-                            {sub.icon || '📁'} {sub.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
 
-                  {/* FOLDERS GRID: Show beautifully when All Categories is selected */}
+                  {/* FOLDERS SECTION: Show beautifully when All Categories is selected */}
                   {selectedCategoryFilter === 'ALL' && !librarySearchQuery.trim() && (
                     <div className="mb-4 animate-in fade-in duration-200">
-                      <div className="flex items-center justify-between mb-2">
-                        <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400">Created Folders ({categories.filter(c => !c.parentId).length})</h4>
-                      </div>
-                      <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 gap-1.5">
-                        {/* Premium Create Folder Card */}
-                        <button
-                          onClick={() => {
-                            setNewFolderParentId('');
-                            setShowCreateFolderModal(true);
-                          }}
-                          className={`p-2.5 rounded-xl border border-dashed flex flex-col items-center justify-center text-center gap-1 cursor-pointer active:scale-95 transition-all min-h-[64px] ${
-                            isDarkMode
-                              ? 'border-slate-800 hover:border-emerald-500/50 hover:bg-emerald-950/15 text-emerald-400 bg-slate-900/20'
-                              : 'border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 text-emerald-600 bg-slate-50/20'
-                          }`}
-                        >
-                          <FolderPlus size={14} className="text-emerald-500" />
-                          <span className="text-[9px] font-black uppercase tracking-wider">New Folder</span>
-                        </button>
-
-                        {/* Render all folders */}
-                        {categories.filter(c => !c.parentId).map(c => {
-                          const folderQuizzes = library.filter(q => q.categoryId === c.id);
-                          return (
-                            <div
-                              key={c.id}
-                              onClick={() => setSelectedCategoryFilter(c.id)}
-                              className={`p-2 rounded-xl border flex flex-col justify-between cursor-pointer group active:scale-[0.98] transition-all min-h-[64px] ${
-                                isDarkMode
-                                  ? 'bg-slate-900 border-slate-800/80 hover:border-slate-700 text-white'
-                                  : 'bg-white border-slate-200 hover:border-slate-300 text-slate-900 shadow-3xs'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between w-full">
-                                <span className="text-sm shrink-0">{c.icon || '📁'}</span>
-                                <span className={`text-[7.5px] font-bold px-1 py-0.2 rounded-full ${
-                                  isDarkMode ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'
-                                }`}>
-                                  {folderQuizzes.length} tests
-                                </span>
-                              </div>
-                              <div className="mt-1.5 min-w-0">
-                                <h5 className="text-[9.5px] font-bold truncate tracking-tight">{c.name}</h5>
-                              </div>
+                      {categories.filter(c => !c.parentId).length === 0 ? (
+                        <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                          isDarkMode ? 'bg-slate-900/70 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900 shadow-sm'
+                        }`}>
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-500/20 to-teal-500/20 border border-emerald-500/30 flex items-center justify-center text-xl shrink-0">
+                              📁
                             </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Breadcrumb Folder Header when inside a selected folder */}
-                  {selectedCategoryFilter !== 'ALL' && (
-                    <div className="flex items-center justify-between mb-3 bg-slate-100/50 dark:bg-slate-900/40 p-2 rounded-xl border border-slate-200/50 dark:border-slate-800/50 animate-in fade-in duration-200">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-base shrink-0">
-                          {categories.find(c => c.id === selectedCategoryFilter)?.icon || '📁'}
-                        </span>
-                        <div className="min-w-0">
-                          <h4 className="text-[8px] font-black uppercase tracking-wider text-slate-400">Current Folder</h4>
-                          <h3 className="text-[10px] font-black text-slate-900 dark:text-white truncate uppercase">{categories.find(c => c.id === selectedCategoryFilter)?.name}</h3>
+                            <div>
+                              <h4 className="text-xs font-black uppercase tracking-tight">No Folders Created Yet</h4>
+                              <p className="text-[10px] text-slate-400 font-medium">Create folders (e.g. Science, Maths, Jtet, Revision) to organize your practice tests.</p>
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => {
+                              setNewFolderParentId('');
+                              setShowCreateFolderModal(true);
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shrink-0 shadow-sm transition-all active:scale-95 cursor-pointer"
+                          >
+                            <FolderPlus size={13} /> + Create Folder
+                          </button>
                         </div>
-                      </div>
-                      <button
-                        onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
-                        className={`px-2 py-1 rounded-lg text-[8.5px] font-black uppercase tracking-wider border transition-all ${
-                          isDarkMode
-                            ? 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700'
-                            : 'bg-white border-slate-200 text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-                        }`}
-                      >
-                        ← Back
-                      </button>
+                      ) : (
+                        <div>
+                          <div className="flex items-center justify-between mb-2">
+                            <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                              <Folder size={12} className="text-blue-500" />
+                              My Folders ({categories.filter(c => !c.parentId).length})
+                            </h4>
+                            <button
+                              onClick={() => {
+                                setNewFolderParentId('');
+                                setShowCreateFolderModal(true);
+                              }}
+                              className="text-[9.5px] font-extrabold text-emerald-600 dark:text-emerald-400 hover:underline uppercase tracking-wider flex items-center gap-1"
+                            >
+                              <Plus size={11} /> New Folder
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-3">
+                            {/* Render all custom folders */}
+                            {categories.filter(c => !c.parentId).map((c, idx) => {
+                              const folderQuizzes = library.filter(q => q.categoryId === c.id);
+                              const subCats = categories.filter(sub => sub.parentId === c.id);
+                              const folderThemes = [
+                                { 
+                                  border: isDarkMode ? 'border-violet-500/40 hover:border-violet-400/80 bg-violet-950/20 hover:bg-violet-900/30' : 'border-violet-200/90 hover:border-violet-400 bg-gradient-to-br from-violet-50/70 via-white/80 to-purple-50/50', 
+                                  badgeBg: 'bg-violet-500/15 text-violet-600 dark:text-violet-400 border border-violet-500/20',
+                                  iconGlow: 'bg-violet-500/10 text-violet-500'
+                                },
+                                { 
+                                  border: isDarkMode ? 'border-blue-500/40 hover:border-blue-400/80 bg-blue-950/20 hover:bg-blue-900/30' : 'border-blue-200/90 hover:border-blue-400 bg-gradient-to-br from-blue-50/70 via-white/80 to-sky-50/50', 
+                                  badgeBg: 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20',
+                                  iconGlow: 'bg-blue-500/10 text-blue-500'
+                                },
+                                { 
+                                  border: isDarkMode ? 'border-emerald-500/40 hover:border-emerald-400/80 bg-emerald-950/20 hover:bg-emerald-900/30' : 'border-emerald-200/90 hover:border-emerald-400 bg-gradient-to-br from-emerald-50/70 via-white/80 to-teal-50/50', 
+                                  badgeBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20',
+                                  iconGlow: 'bg-emerald-500/10 text-emerald-500'
+                                },
+                                { 
+                                  border: isDarkMode ? 'border-amber-500/40 hover:border-amber-400/80 bg-amber-950/20 hover:bg-amber-900/30' : 'border-amber-200/90 hover:border-amber-400 bg-gradient-to-br from-amber-50/70 via-white/80 to-orange-50/50', 
+                                  badgeBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20',
+                                  iconGlow: 'bg-amber-500/10 text-amber-500'
+                                },
+                                { 
+                                  border: isDarkMode ? 'border-rose-500/40 hover:border-rose-400/80 bg-rose-950/20 hover:bg-rose-900/30' : 'border-rose-200/90 hover:border-rose-400 bg-gradient-to-br from-rose-50/70 via-white/80 to-pink-50/50', 
+                                  badgeBg: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/20',
+                                  iconGlow: 'bg-rose-500/10 text-rose-500'
+                                }
+                              ];
+                              const theme = folderThemes[idx % folderThemes.length];
+
+                              return (
+                                <div
+                                  key={c.id}
+                                  onClick={() => {
+                                    setSelectedCategoryFilter(c.id);
+                                    setSelectedSubCategoryFilter('ALL');
+                                  }}
+                                  className={`p-3.5 sm:p-4 rounded-2xl border flex flex-col justify-between cursor-pointer group active:scale-[0.98] transition-all min-h-[108px] relative shadow-sm overflow-visible backdrop-blur-sm ${
+                                    activeFolderMenuId === c.id ? 'z-50' : 'z-10'
+                                  } ${
+                                    isDarkMode
+                                      ? `${theme.border} text-white`
+                                      : `${theme.border} text-slate-900 shadow-3xs`
+                                  }`}
+                                >
+                                  {/* Transparent Background Watermark Icon */}
+                                  <div className="absolute -right-2 -bottom-2 text-6xl sm:text-7xl opacity-15 pointer-events-none select-none group-hover:scale-110 group-hover:opacity-25 transition-all">
+                                    {c.icon || '📁'}
+                                  </div>
+
+                                  <div className="flex items-start justify-between w-full relative z-10">
+                                    {/* Big Transparent / Glass Icon Container */}
+                                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white/60 dark:bg-slate-800/60 backdrop-blur-md border border-white/50 dark:border-slate-700/50 flex items-center justify-center text-2xl sm:text-3xl shrink-0 shadow-inner group-hover:scale-105 transition-transform">
+                                      {c.icon || '📁'}
+                                    </div>
+
+                                    <div className="relative" onClick={(e) => e.stopPropagation()}>
+                                      <button
+                                        onClick={() => setActiveFolderMenuId(activeFolderMenuId === c.id ? null : c.id)}
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80 transition-colors"
+                                        title="Folder Options"
+                                      >
+                                        <MoreVertical size={14} />
+                                      </button>
+                                      {activeFolderMenuId === c.id && (
+                                        <div className="absolute right-0 top-full mt-1 w-40 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-[200] animate-in fade-in zoom-in-95 duration-150">
+                                          <button
+                                            onClick={() => {
+                                              setActiveFolderMenuId(null);
+                                              setSelectedCategoryFilter(c.id);
+                                              setSelectedSubCategoryFilter('ALL');
+                                            }}
+                                            className="w-full text-left px-3.5 py-1.5 text-[11px] font-bold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-2"
+                                          >
+                                            <Folder size={13} /> Open Folder
+                                          </button>
+                                          <button
+                                            onClick={() => {
+                                              setActiveFolderMenuId(null);
+                                              setNewFolderParentId(c.id);
+                                              setShowCreateFolderModal(true);
+                                            }}
+                                            className="w-full text-left px-3.5 py-1.5 text-[11px] font-bold text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 flex items-center gap-2"
+                                          >
+                                            <Plus size={13} /> Add Subfolder
+                                          </button>
+                                          <button
+                                            onClick={() => {
+                                              setActiveFolderMenuId(null);
+                                              setFolderToEdit(c);
+                                              setEditFolderName(c.name);
+                                              setEditFolderIcon(c.icon || '📁');
+                                            }}
+                                            className="w-full text-left px-3.5 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+                                          >
+                                            <Edit2 size={13} /> Rename
+                                          </button>
+                                          <div className="h-px bg-slate-100 dark:bg-slate-800 my-1" />
+                                          <button
+                                            onClick={() => {
+                                              setActiveFolderMenuId(null);
+                                              setFolderToDelete(c);
+                                            }}
+                                            className="w-full text-left px-3.5 py-1.5 text-[11px] font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-2"
+                                          >
+                                            <Trash2 size={13} /> Delete
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Folder Name & Info */}
+                                  <div className="mt-3 min-w-0 relative z-10">
+                                    <h5 className="text-[13px] sm:text-[14px] font-black tracking-tight leading-snug truncate group-hover:text-blue-500 transition-colors">
+                                      {c.name}
+                                    </h5>
+                                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                                      <span className={`text-[8.5px] sm:text-[9px] font-black px-2 py-0.5 rounded-lg ${theme.badgeBg}`}>
+                                        {folderQuizzes.length} {folderQuizzes.length === 1 ? 'Test' : 'Tests'}
+                                      </span>
+                                      {subCats.length > 0 && (
+                                        <span className="text-[8px] font-bold text-slate-400 dark:text-slate-500">
+                                          &bull; {subCats.length} sub
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between mb-1.5">
+                  <div className="flex items-center justify-between mb-2">
                     <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400">
                       {selectedCategoryFilter === 'ALL' ? 'All Practice Tests' : 'Quizzes In Folder'}
                     </h4>
+                    <span className="text-[9px] font-bold text-slate-400">
+                      Use ↑↓ or rank badge to reorder
+                    </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5">
                     {library
                       .filter(q => {
                         const matchesMainCat = selectedCategoryFilter === 'ALL' || q.categoryId === selectedCategoryFilter;
@@ -2623,6 +3817,8 @@ const App: React.FC = () => {
                       .map((q) => {
                         const catObj = categories.find(c => c.id === q.categoryId);
                         const subCatObj = categories.find(c => c.id === q.subCategoryId);
+                        const fullLibraryIndex = library.findIndex(item => item.id === q.id);
+                        const isSelected = selectedQuizIds.includes(q.id);
                         
                         // Pick theme based on category index for colorful library boxes
                         const rootCats = categories.filter(c => !c.parentId);
@@ -2653,7 +3849,81 @@ const App: React.FC = () => {
                         const lTheme = libThemes[tIndex % libThemes.length];
 
                         return (
-                          <div key={q.id} className={`group p-2 rounded-xl border shadow-xs hover:shadow-sm hover:scale-[1.005] transition-all flex items-center gap-2 ${lTheme.bg} ${lTheme.border}`}>
+                          <div 
+                            key={q.id} 
+                            onClick={(e) => {
+                              if (isBulkSelectMode) {
+                                toggleSelectQuiz(q.id, e);
+                              }
+                            }}
+                            onTouchStart={() => handleQuizTouchStart(q.id)}
+                            onTouchEnd={() => handleQuizTouchEnd(q.id)}
+                            onTouchCancel={() => handleQuizTouchEnd(q.id)}
+                            onMouseDown={() => handleQuizTouchStart(q.id)}
+                            onMouseUp={() => handleQuizTouchEnd(q.id)}
+                            onMouseLeave={() => handleQuizTouchEnd(q.id)}
+                            className={`group p-2 rounded-xl border shadow-xs hover:shadow-sm hover:scale-[1.005] transition-all flex items-center gap-2 ${
+                              isSelected
+                                ? isDarkMode
+                                  ? 'bg-emerald-950/60 border-emerald-500/80 ring-2 ring-emerald-500/30'
+                                  : 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-400/30'
+                                : `${lTheme.bg} ${lTheme.border}`
+                            } ${isBulkSelectMode ? 'cursor-pointer' : ''}`}
+                          >
+                            {/* Checkbox when in Multi-Select Mode */}
+                            {isBulkSelectMode && (
+                              <button
+                                onClick={(e) => toggleSelectQuiz(q.id, e)}
+                                className={`w-5 h-5 shrink-0 rounded-md flex items-center justify-center transition-all ${
+                                  isSelected
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : isDarkMode
+                                      ? 'border border-slate-700 bg-slate-900/80 text-transparent'
+                                      : 'border border-slate-300 bg-white text-transparent'
+                                }`}
+                              >
+                                <Check size={13} strokeWidth={3} />
+                              </button>
+                            )}
+
+                            {/* Position Reordering Badge and Up/Down Arrows */}
+                            <div className="flex flex-col items-center shrink-0">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPositionTargetQuiz(q);
+                                  setPositionInputValue(fullLibraryIndex + 1);
+                                }}
+                                title={`Current Position: #${fullLibraryIndex + 1}. Click to change exact rank.`}
+                                className={`px-1.5 py-0.5 rounded text-[8.5px] font-black transition-all ${
+                                  isDarkMode
+                                    ? 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                                    : 'bg-slate-200/80 text-slate-700 hover:bg-slate-300'
+                                }`}
+                              >
+                                #{fullLibraryIndex + 1}
+                              </button>
+
+                              <div className="flex items-center gap-0.5 mt-0.5">
+                                <button
+                                  onClick={(e) => moveQuizPosition(q.id, 'UP', e)}
+                                  disabled={fullLibraryIndex === 0}
+                                  title="Move Up in List"
+                                  className="p-0.5 text-slate-400 hover:text-blue-500 disabled:opacity-20 transition-colors"
+                                >
+                                  <ArrowUp size={10} />
+                                </button>
+                                <button
+                                  onClick={(e) => moveQuizPosition(q.id, 'DOWN', e)}
+                                  disabled={fullLibraryIndex === library.length - 1}
+                                  title="Move Down in List"
+                                  className="p-0.5 text-slate-400 hover:text-blue-500 disabled:opacity-20 transition-colors"
+                                >
+                                  <ArrowDown size={10} />
+                                </button>
+                              </div>
+                            </div>
+
                             <TopicImage 
                               title={q.title} 
                               customUrl={q.thumbnailUrl || catObj?.thumbnailUrl}
@@ -2691,7 +3961,7 @@ const App: React.FC = () => {
                                )}
                             </div>
 
-                             <div className="flex items-center gap-1 shrink-0">
+                             <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
                                <button 
                                  onClick={() => handleInitiateQuiz(q)}
                                  className="px-3 py-1 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-xl font-black text-[9px] uppercase tracking-widest hover:from-emerald-400 hover:to-teal-400 transition-all shadow-md shadow-emerald-500/30 active:scale-95 flex items-center gap-1">
@@ -2707,7 +3977,30 @@ const App: React.FC = () => {
                                  </button>
 
                                  {activeMenuQuizId === q.id && (
-                                   <div className="absolute right-0 top-full mt-1 w-40 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
+                                   <div className="absolute right-0 top-full mt-1 w-44 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
+                                     <button 
+                                       onClick={(e) => { 
+                                         e.stopPropagation();
+                                         setActiveMenuQuizId(null); 
+                                         setTransferModalQuiz(q);
+                                         setTransferCatId(q.categoryId || '');
+                                         setTransferSubCatId(q.subCategoryId || '');
+                                       }}
+                                       className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-1.5"
+                                     >
+                                       <FolderPlus size={11} /> Move to Folder / Subfolder
+                                     </button>
+                                     <button 
+                                       onClick={(e) => { 
+                                         e.stopPropagation();
+                                         setActiveMenuQuizId(null); 
+                                         setPositionTargetQuiz(q);
+                                         setPositionInputValue(fullLibraryIndex + 1);
+                                       }}
+                                       className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 flex items-center gap-1.5"
+                                     >
+                                       <ArrowUpDown size={11} /> Change Position (Rank)
+                                     </button>
                                      <button 
                                        onClick={(e) => { 
                                          e.stopPropagation();
@@ -2720,27 +4013,27 @@ const App: React.FC = () => {
                                        <ShieldCheck size={11} /> AI Audit & Fix Keys
                                      </button>
                                      <button 
+                                       onClick={(e) => { 
+                                         e.stopPropagation();
+                                         setActiveMenuQuizId(null); 
+                                         setTranslateTargetQuiz(q);
+                                         setShowAiTranslateModal(true);
+                                       }}
+                                       className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-1.5"
+                                     >
+                                       <Languages size={11} /> AI Translate (भाषा बदलें)
+                                     </button>
+                                     <button 
                                        onClick={(e) => { setActiveMenuQuizId(null); startRenameQuiz(q, e); }}
                                        className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
                                      >
                                        <Edit2 size={11} /> Rename
                                      </button>
-                                     <button 
-                                       onClick={(e) => { 
-                                         setActiveMenuQuizId(null); 
-                                         setTransferModalQuiz(q);
-                                         setTransferCatId(q.categoryId || '');
-                                         setTransferSubCatId(q.subCategoryId || '');
-                                       }}
-                                       className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-1.5"
-                                     >
-                                       <FolderPlus size={11} /> Transfer Category
-                                     </button>
                                      <div className="h-px bg-slate-100 dark:bg-slate-800 my-0.5 mx-1.5" />
                                      <button 
                                        onClick={(e) => {
                                          e.stopPropagation();
-                                         setActiveMenuQuizId(null);
+                                         setActiveMenuQuizId(null); 
                                          setQuizToDelete(q.id);
                                        }} 
                                        className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-1.5"
@@ -2766,262 +4059,876 @@ const App: React.FC = () => {
                      </>
                   )}
 
-                  {/* IMMERSIVE FULL-SCREEN SLIDING FOLDER PAGE */}
-                  <AnimatePresence>
-                    {selectedCategoryFilter !== 'ALL' && (
-                      <motion.div
-                        initial={{ x: '100%', opacity: 0.95 }}
-                        animate={{ x: 0, opacity: 1 }}
-                        exit={{ x: '100%', opacity: 0.95 }}
-                        transition={{ type: 'spring', damping: 28, stiffness: 220 }}
-                        className={`fixed inset-0 z-[200] w-full h-full flex flex-col p-5 sm:p-8 overflow-y-auto no-scrollbar ${
-                          isDarkMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'
-                        }`}
-                      >
-                        {/* Folder Header Banner */}
-                        <div className="flex items-center justify-between mb-6 shrink-0">
-                          <button
-                            onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
-                            className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all ${
-                              isDarkMode
-                                ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800'
-                                : 'bg-white border-slate-200 text-slate-600 hover:text-slate-800 hover:bg-slate-50 shadow-3xs'
-                            }`}
-                          >
-                            ← Back to Vault
-                          </button>
-                          <span className={`text-[9px] font-black uppercase tracking-widest px-3 py-1 rounded-full ${
-                            isDarkMode ? 'bg-blue-950/60 text-blue-400 border border-blue-900/30' : 'bg-blue-50 text-blue-600 border border-blue-150'
-                          }`}>
-                            Practice Folder
-                          </span>
-                        </div>
-
-                        {/* Folder details banner */}
+                  {/* IMMERSIVE FOLDER WORKSPACE (ADAPTIVE: MOBILE & DESKTOP) */}
+                  {typeof document !== 'undefined' && createPortal(
+                    <AnimatePresence>
+                      {selectedCategoryFilter !== 'ALL' && (
+                        <motion.div
+                          key="immersive-folder-workspace"
+                          initial={{ x: '100%', opacity: 0.95 }}
+                          animate={{ x: 0, opacity: 1 }}
+                          exit={{ x: '100%', opacity: 0.95 }}
+                          transition={{ type: 'spring', damping: 28, stiffness: 220 }}
+                          className={`fixed inset-0 z-[300] w-screen h-screen flex flex-col p-4 sm:p-6 lg:p-8 overflow-y-auto no-scrollbar ${
+                            isDarkMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'
+                          }`}
+                        >
                         {(() => {
                           const currentFolder = categories.find(c => c.id === selectedCategoryFilter);
                           const folderQuizzes = library.filter(q => q.categoryId === selectedCategoryFilter);
-                          return (
-                            <div className="flex flex-col gap-4 mb-6 shrink-0 animate-in fade-in slide-in-from-top-2 duration-300">
-                              <div className="flex items-center gap-3">
-                                <div className="w-14 h-14 rounded-2xl flex items-center justify-center text-3xl bg-gradient-to-tr from-blue-600/10 to-indigo-600/5 border border-blue-500/20 shadow-xs">
-                                  {currentFolder?.icon || '📁'}
+                          const subFolders = categories.filter(c => c.parentId === selectedCategoryFilter);
+                          const totalQuestions = folderQuizzes.reduce((acc, q) => acc + (q.questions?.length || 0), 0);
+                          const filteredFolderQuizzes = folderQuizzes.filter(q => {
+                            const matchesSubCat = selectedSubCategoryFilter === 'ALL' || q.subCategoryId === selectedSubCategoryFilter;
+                            const matchesSearch = !librarySearchQuery.trim() || q.title.toLowerCase().includes(librarySearchQuery.toLowerCase());
+                            return matchesSubCat && matchesSearch;
+                          });
+
+                          // Common Quiz Card Renderer for Mobile & Desktop
+                          const renderFolderQuizCard = (q: any, isDesktop: boolean = false) => {
+                            const catObj = categories.find(c => c.id === q.categoryId);
+                            const subCatObj = categories.find(c => c.id === q.subCategoryId);
+                            
+                            const rootCats = categories.filter(c => !c.parentId);
+                            const catIndex = rootCats.findIndex(c => c.id === q.categoryId);
+                            const tIndex = catIndex >= 0 ? catIndex : 0;
+                            const libThemes = [
+                              {
+                                bg: isDarkMode ? 'bg-violet-950/40 hover:bg-violet-900/60' : 'bg-gradient-to-br from-violet-50/80 to-fuchsia-50 border-violet-100',
+                                border: isDarkMode ? 'border-violet-900/50 hover:border-violet-700' : 'hover:border-violet-300',
+                              },
+                              {
+                                bg: isDarkMode ? 'bg-cyan-950/40 hover:bg-cyan-900/60' : 'bg-gradient-to-br from-cyan-50/80 to-teal-50 border-cyan-100',
+                                border: isDarkMode ? 'border-cyan-900/50 hover:border-cyan-700' : 'hover:border-cyan-300',
+                              },
+                              {
+                                bg: isDarkMode ? 'bg-rose-950/40 hover:bg-rose-900/60' : 'bg-gradient-to-br from-rose-50/80 to-pink-50 border-rose-100',
+                                border: isDarkMode ? 'border-rose-900/50 hover:border-rose-700' : 'hover:border-rose-300',
+                              },
+                              {
+                                bg: isDarkMode ? 'bg-amber-950/40 hover:bg-amber-900/60' : 'bg-gradient-to-br from-amber-50/80 to-orange-50 border-amber-100',
+                                border: isDarkMode ? 'border-amber-900/50 hover:border-amber-700' : 'hover:border-amber-300',
+                              },
+                              {
+                                bg: isDarkMode ? 'bg-emerald-950/40 hover:bg-emerald-900/60' : 'bg-gradient-to-br from-emerald-50/80 to-teal-50 border-emerald-100',
+                                border: isDarkMode ? 'border-emerald-900/50 hover:border-emerald-700' : 'hover:border-emerald-300',
+                              }
+                            ];
+                            const lTheme = libThemes[tIndex % libThemes.length];
+
+                            const isSelected = selectedQuizIds.includes(q.id);
+                            const fullLibraryIndex = library.findIndex(item => item.id === q.id);
+
+                            return (
+                              <div 
+                                key={q.id} 
+                                onClick={() => isBulkSelectMode && toggleSelectQuiz(q.id)}
+                                onTouchStart={() => handleQuizTouchStart(q.id)}
+                                onTouchEnd={() => handleQuizTouchEnd(q.id)}
+                                onTouchCancel={() => handleQuizTouchEnd(q.id)}
+                                onMouseDown={() => handleQuizTouchStart(q.id)}
+                                onMouseUp={() => handleQuizTouchEnd(q.id)}
+                                onMouseLeave={() => handleQuizTouchEnd(q.id)}
+                                className={`group border shadow-xs transition-all flex items-center ${
+                                  isDesktop 
+                                    ? 'p-3.5 rounded-2xl gap-3 hover:shadow-md hover:-translate-y-0.5' 
+                                    : 'p-2 rounded-xl gap-2 hover:shadow-sm hover:scale-[1.005]'
+                                } ${
+                                  isSelected
+                                    ? 'ring-2 ring-blue-500 bg-blue-50/90 dark:bg-blue-950/60 border-blue-400'
+                                    : `${lTheme.bg} ${lTheme.border}`
+                                } ${isBulkSelectMode ? 'cursor-pointer' : ''}`}
+                              >
+                                {isBulkSelectMode && (
+                                  <div className="shrink-0 pl-1" onClick={(e) => { e.stopPropagation(); toggleSelectQuiz(q.id); }}>
+                                    <div className={`rounded flex items-center justify-center border transition-all ${
+                                      isDesktop ? 'w-5 h-5' : 'w-4 h-4'
+                                    } ${isSelected ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'}`}>
+                                      {isSelected && <Check size={isDesktop ? 12 : 10} strokeWidth={3} />}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Position Reordering Up/Down Arrows */}
+                                <div className="flex flex-col items-center gap-0.5 shrink-0 bg-white/70 dark:bg-slate-900/70 p-0.5 rounded-lg border border-slate-200/50 dark:border-slate-800/50" onClick={e => e.stopPropagation()}>
+                                   <button 
+                                     disabled={fullLibraryIndex <= 0}
+                                     onClick={() => moveQuizPosition(q.id, 'UP')}
+                                     className="p-0.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded disabled:opacity-20 transition-all"
+                                     title="Move Up in Rank"
+                                   >
+                                     <ChevronUp size={isDesktop ? 13 : 11} />
+                                   </button>
+                                   <span className={`font-black text-slate-500 dark:text-slate-400 leading-none ${isDesktop ? 'text-[8.5px]' : 'text-[7.5px]'}`}>
+                                     #{fullLibraryIndex + 1}
+                                   </span>
+                                   <button 
+                                     disabled={fullLibraryIndex >= library.length - 1}
+                                     onClick={() => moveQuizPosition(q.id, 'DOWN')}
+                                     className="p-0.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded disabled:opacity-20 transition-all"
+                                     title="Move Down in Rank"
+                                   >
+                                     <ChevronDown size={isDesktop ? 13 : 11} />
+                                   </button>
                                 </div>
-                                <div className="min-w-0">
-                                  <h1 className="text-xl sm:text-2xl font-black tracking-tight leading-none uppercase truncate">{currentFolder?.name}</h1>
-                                  <p className="text-[10.5px] text-slate-400 font-bold uppercase tracking-wider mt-2">
-                                    Practice Vault &bull; {folderQuizzes.length} Tests Active
-                                  </p>
+
+                                <TopicImage 
+                                  title={q.title} 
+                                  customUrl={q.thumbnailUrl || catObj?.thumbnailUrl}
+                                  className={`shrink-0 object-cover border shadow-3xs ${
+                                    isDesktop ? 'w-11 h-11 rounded-xl' : 'w-8 h-8 rounded-lg'
+                                  } ${isDarkMode ? 'border-slate-800' : 'border-slate-150'}`}
+                                />
+                                
+                                <div className="flex-1 min-w-0">
+                                   {editingQuizId === q.id ? (
+                                     <div className="flex items-center gap-1 my-0.5" onClick={e => e.stopPropagation()}>
+                                       <input 
+                                         type="text" 
+                                         value={editingTitleText} 
+                                         onChange={e => setEditingTitleText(e.target.value)} 
+                                         className={`w-full px-2 py-0.5 text-[10px] font-bold border rounded outline-none focus:ring-1 focus:ring-blue-500 ${isDarkMode ? 'bg-slate-800 text-white border-slate-700' : 'bg-slate-50 text-slate-900 border-slate-200'}`}
+                                       />
+                                       <button onClick={(e) => saveRenameQuiz(q.id, e)} className="px-2 py-0.5 bg-blue-600 text-white rounded text-[8px] font-black uppercase tracking-wider shrink-0">Save</button>
+                                     </div>
+                                   ) : (
+                                     <div className="min-w-0">
+                                       <h4 className={`font-black text-slate-800 dark:text-slate-100 tracking-tight ${
+                                         isDesktop ? 'text-[12.5px] leading-snug line-clamp-2' : 'text-[11px] sm:text-[12px] leading-tight truncate'
+                                       }`}>
+                                         {q.title}
+                                       </h4>
+                                       <div className="flex items-center gap-1 mt-1 flex-wrap">
+                                          <span className={`font-black uppercase tracking-wider text-blue-500 ${isDesktop ? 'text-[8px]' : 'text-[7px]'}`}>
+                                            {q.questions.length} QUESTIONS
+                                          </span>
+                                          {catObj && (
+                                            <span className={`font-bold rounded border ${isDesktop ? 'text-[7.5px] px-1.5 py-0.5' : 'text-[6.5px] px-1 py-0.2'} ${isDarkMode ? 'bg-blue-950/60 text-blue-300 border-blue-900/50' : 'bg-blue-50 text-blue-600 border-blue-100'}`}>
+                                              {catObj.icon} {catObj.name}
+                                            </span>
+                                          )}
+                                          {subCatObj && (
+                                            <span className={`font-bold rounded border ${isDesktop ? 'text-[7.5px] px-1.5 py-0.5' : 'text-[6.5px] px-1 py-0.2'} ${isDarkMode ? 'bg-emerald-950/60 text-emerald-300 border-emerald-900/50' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`}>
+                                              {subCatObj.name}
+                                            </span>
+                                          )}
+                                       </div>
+                                     </div>
+                                   )}
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                                  <button 
+                                    onClick={() => handleInitiateQuiz(q)}
+                                    className={`bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black uppercase tracking-widest hover:from-emerald-400 hover:to-teal-400 transition-all shadow-md shadow-emerald-500/30 active:scale-95 flex items-center gap-1 ${
+                                      isDesktop ? 'px-3.5 py-1.5 rounded-xl text-[10px]' : 'px-3 py-1 rounded-xl text-[9px]'
+                                    }`}>
+                                    <Play size={isDesktop ? 11 : 10} fill="currentColor" /> START
+                                  </button>
+                                  <div className="relative">
+                                    <button 
+                                      onClick={(e) => { e.stopPropagation(); setActiveMenuQuizId(activeMenuQuizId === q.id ? null : q.id); }}
+                                      className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-all"
+                                      title="More Options"
+                                    >
+                                      <MoreVertical size={isDesktop ? 14 : 12} />
+                                    </button>
+
+                                    {activeMenuQuizId === q.id && (
+                                      <div className="absolute right-0 top-full mt-1 w-44 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
+                                        <button 
+                                          onClick={(e) => { 
+                                            e.stopPropagation();
+                                            setActiveMenuQuizId(null); 
+                                            setTransferModalQuiz(q);
+                                            setTransferCatId(q.categoryId || '');
+                                            setTransferSubCatId(q.subCategoryId || '');
+                                          }}
+                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-1.5"
+                                        >
+                                          <FolderPlus size={11} /> Move to Folder / Subfolder
+                                        </button>
+                                        <button 
+                                          onClick={(e) => { 
+                                            e.stopPropagation();
+                                            setActiveMenuQuizId(null); 
+                                            setPositionTargetQuiz(q);
+                                            setPositionInputValue(fullLibraryIndex + 1);
+                                          }}
+                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 flex items-center gap-1.5"
+                                        >
+                                          <ArrowUpDown size={11} /> Change Position (Rank)
+                                        </button>
+                                        <button 
+                                          onClick={(e) => { 
+                                            e.stopPropagation();
+                                            setActiveMenuQuizId(null); 
+                                            setAuditTargetQuiz(q);
+                                            setShowAiAuditModal(true);
+                                          }}
+                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-1.5"
+                                        >
+                                          <ShieldCheck size={11} /> AI Audit & Fix Keys
+                                        </button>
+                                        <button 
+                                          onClick={(e) => { 
+                                            e.stopPropagation();
+                                            setActiveMenuQuizId(null); 
+                                            setTranslateTargetQuiz(q);
+                                            setShowAiTranslateModal(true);
+                                          }}
+                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-1.5"
+                                        >
+                                          <Languages size={11} /> AI Translate (भाषा बदलें)
+                                        </button>
+                                        <button 
+                                          onClick={(e) => { setActiveMenuQuizId(null); startRenameQuiz(q, e); }}
+                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
+                                        >
+                                          <Edit2 size={11} /> Rename
+                                        </button>
+                                        <div className="h-px bg-slate-100 dark:bg-slate-800 my-0.5 mx-1.5" />
+                                        <button 
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setActiveMenuQuizId(null); 
+                                            setQuizToDelete(q.id);
+                                          }} 
+                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-1.5"
+                                        >
+                                          <Trash2 size={11} /> Delete Quiz
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          };
+
+                          const renderEmptyFolder = () => (
+                            <div className={`col-span-full p-8 text-center rounded-3xl border flex flex-col items-center justify-center gap-3 my-4 ${
+                              isDarkMode ? 'bg-slate-900/40 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-800 shadow-sm'
+                            }`}>
+                              <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-500/20 to-indigo-500/20 border border-blue-500/30 flex items-center justify-center text-3xl mb-1 shadow-inner">
+                                {currentFolder?.icon || '📁'}
+                              </div>
+                              <h4 className="text-sm font-black uppercase tracking-tight">This Folder is Empty</h4>
+                              <p className="text-xs text-slate-400 font-medium max-w-sm">
+                                No quizzes in "{currentFolder?.name || 'this folder'}" yet. Add existing quizzes from your Library or forge a new test.
+                              </p>
+                              <div className="flex items-center gap-2 mt-2 flex-wrap justify-center">
+                                <button
+                                  onClick={() => {
+                                    setSelectedQuizIdsToAdd([]);
+                                    setShowAddQuizzesToFolderModal(true);
+                                  }}
+                                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all active:scale-95 cursor-pointer"
+                                >
+                                  <FolderPlus size={14} /> Move Quizzes Here
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    const folderName = currentFolder?.name;
+                                    if (folderName) setQuizPrompt(`Practice questions for ${folderName}`);
+                                    navigateTo('AI_PROMPT', 'IDLE');
+                                  }}
+                                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all active:scale-95 cursor-pointer"
+                                >
+                                  <Sparkles size={14} /> Forge New Quiz
+                                </button>
+                              </div>
+                            </div>
+                          );
+
+                          return (
+                            <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto flex flex-col flex-1 min-h-0">
+                              {/* ================================================================= */}
+                              {/* MOBILE VIEW (< lg screens): Compact Single-Line Sticky Header    */}
+                              {/* ================================================================= */}
+                              <div className="block lg:hidden flex-col flex-1">
+                                {/* STICKY FOLDER HEADER CONTAINER */}
+                                <div className={`sticky top-0 z-30 -mx-4 sm:-mx-6 -mt-4 sm:-mt-6 px-4 sm:px-6 pt-3.5 pb-2.5 border-b shadow-xs backdrop-blur-md transition-colors ${
+                                  isDarkMode 
+                                    ? 'bg-slate-950/95 border-slate-800/80 shadow-slate-950/50' 
+                                    : 'bg-slate-50/95 border-slate-200/80 shadow-slate-200/50'
+                                }`}>
+                                  {/* Single Line Top Navigation & Actions Bar */}
+                                  <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar py-0.5 mb-2 flex-nowrap">
+                                    {/* Left: Back button & Breadcrumbs in one row */}
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <button
+                                        onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
+                                        className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all shrink-0 active:scale-95 ${
+                                          isDarkMode
+                                            ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800'
+                                            : 'bg-white border-slate-200 text-slate-600 hover:text-slate-800 hover:bg-slate-50 shadow-3xs'
+                                        }`}
+                                      >
+                                        ← Back
+                                      </button>
+
+                                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-400 shrink-0">
+                                        <span 
+                                          className="hover:underline cursor-pointer hidden sm:inline"
+                                          onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
+                                        >
+                                          Library /
+                                        </span>
+                                        <span className="text-slate-900 dark:text-white font-black truncate max-w-[120px] sm:max-w-[200px]">
+                                          {currentFolder?.name}
+                                        </span>
+                                        <span className="text-[8.5px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20 whitespace-nowrap">
+                                          Practice Folder
+                                        </span>
+                                        {selectedSubCategoryFilter !== 'ALL' && (
+                                          <>
+                                            <span>/</span>
+                                            <span className="text-blue-500 font-black truncate max-w-[100px]">
+                                              {categories.find(c => c.id === selectedSubCategoryFilter)?.name}
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {/* Right: Actions Buttons on the exact same row */}
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        onClick={() => {
+                                          setSelectedQuizIdsToAdd([]);
+                                          setShowAddQuizzesToFolderModal(true);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1 shadow-sm transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+                                      >
+                                        <FolderPlus size={12} /> + Add Quizzes
+                                      </button>
+
+                                      <button
+                                        onClick={() => {
+                                          setNewFolderParentId(selectedCategoryFilter);
+                                          setShowCreateFolderModal(true);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1 shadow-xs transition-all active:scale-95 whitespace-nowrap shrink-0"
+                                      >
+                                        <Plus size={12} /> Subfolder
+                                      </button>
+
+                                      <button
+                                        onClick={() => {
+                                          if (currentFolder) {
+                                            setFolderToEdit(currentFolder);
+                                            setEditFolderName(currentFolder.name);
+                                            setEditFolderIcon(currentFolder.icon || '📁');
+                                          }
+                                        }}
+                                        className={`px-2 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border flex items-center gap-1 transition-all whitespace-nowrap shrink-0 ${
+                                          isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        <Edit2 size={11} /> Rename
+                                      </button>
+
+                                      <button
+                                        onClick={() => {
+                                          if (currentFolder) {
+                                            setFolderToDelete(currentFolder);
+                                          }
+                                        }}
+                                        className={`px-2 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border flex items-center gap-1 transition-all text-red-500 hover:bg-red-500/10 whitespace-nowrap shrink-0 ${
+                                          isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                                        }`}
+                                      >
+                                        <Trash2 size={11} /> Delete
+                                      </button>
+
+                                      <button
+                                        onClick={() => {
+                                          setIsBulkSelectMode(!isBulkSelectMode);
+                                          if (isBulkSelectMode) setSelectedQuizIds([]);
+                                        }}
+                                        className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1 border transition-all whitespace-nowrap shrink-0 ${
+                                          isBulkSelectMode
+                                            ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                                            : isDarkMode
+                                              ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        <CheckSquare size={12} />
+                                        {isBulkSelectMode ? 'Exit Select' : 'Select'}
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* Mobile Bulk Action Bar */}
+                                  {isBulkSelectMode && (
+                                    <div className="p-2 mb-2 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white flex items-center justify-between shadow-lg animate-in slide-in-from-top-2 duration-200 flex-wrap gap-2">
+                                      <div className="flex items-center gap-2">
+                                        <span className="text-xs font-black uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-lg">
+                                          {selectedQuizIds.length} Selected
+                                        </span>
+                                        <button
+                                          onClick={() => {
+                                            if (selectedQuizIds.length === folderQuizzes.length) {
+                                              setSelectedQuizIds([]);
+                                            } else {
+                                              setSelectedQuizIds(folderQuizzes.map(q => q.id));
+                                            }
+                                          }}
+                                          className="text-[9.5px] font-bold underline hover:opacity-80 px-1"
+                                        >
+                                          {selectedQuizIds.length === folderQuizzes.length ? 'Deselect All' : 'Select All'}
+                                        </button>
+                                      </div>
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          disabled={selectedQuizIds.length === 0}
+                                          onClick={() => setShowBulkMoveModal(true)}
+                                          className="px-2.5 py-1 rounded-xl bg-white text-blue-600 hover:bg-blue-50 font-black text-[9px] uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1 shadow-sm"
+                                        >
+                                          <FolderPlus size={11} /> Move
+                                        </button>
+                                        <button
+                                          disabled={selectedQuizIds.length === 0}
+                                          onClick={handleBulkDeleteQuizzes}
+                                          className="px-2.5 py-1 rounded-xl bg-red-500 hover:bg-red-600 text-white font-black text-[9px] uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1 shadow-sm"
+                                        >
+                                          <Trash2 size={11} /> Delete
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* Mobile Folder Hero & In-Folder Search */}
+                                  <div className={`p-3 rounded-2xl border shadow-xs transition-all relative overflow-hidden backdrop-blur-md ${
+                                    isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/95 border-slate-200/90 shadow-3xs'
+                                  }`}>
+                                    <div className="absolute -right-3 -bottom-3 text-7xl opacity-10 pointer-events-none select-none">
+                                      {currentFolder?.icon || '📁'}
+                                    </div>
+                                    <div className="flex items-center gap-3 relative z-10">
+                                      <div className="w-10 h-10 rounded-2xl flex items-center justify-center text-2xl bg-white/50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700/60 shadow-inner shrink-0">
+                                        {currentFolder?.icon || '📁'}
+                                      </div>
+                                      <div className="min-w-0 flex-1">
+                                        <h1 className="text-base font-black tracking-tight uppercase truncate">{currentFolder?.name}</h1>
+                                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                          <span className="text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-blue-500/10 text-blue-500">
+                                            {folderQuizzes.length} Tests
+                                          </span>
+                                          <span className="text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-500">
+                                            {totalQuestions} Questions
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="relative w-full mt-2.5 z-10">
+                                      <input
+                                        type="text"
+                                        value={librarySearchQuery}
+                                        onChange={(e) => setLibrarySearchQuery(e.target.value)}
+                                        placeholder={`Search in "${currentFolder?.name}"...`}
+                                        className={`w-full pl-8 pr-7 py-1.5 rounded-xl text-[11px] font-bold outline-none border transition-all ${
+                                          isDarkMode 
+                                            ? 'bg-slate-950/70 border-slate-800 text-white placeholder-slate-500 focus:border-blue-500' 
+                                            : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500'
+                                        }`}
+                                      />
+                                      <div className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
+                                        <Search size={12} />
+                                      </div>
+                                      {librarySearchQuery && (
+                                        <button
+                                          onClick={() => setLibrarySearchQuery('')}
+                                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                        >
+                                          <X size={10} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Mobile Subfolders Navigation Bar */}
+                                  {subFolders.length > 0 && (
+                                    <div className="mt-2 shrink-0">
+                                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                                        <button 
+                                          onClick={() => setSelectedSubCategoryFilter('ALL')} 
+                                          className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all whitespace-nowrap ${selectedSubCategoryFilter === 'ALL' ? 'bg-blue-600 text-white shadow-xs' : isDarkMode ? 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                                        >
+                                          All ({folderQuizzes.length})
+                                        </button>
+                                        {subFolders.map(sub => {
+                                          const subCount = library.filter(q => q.subCategoryId === sub.id).length;
+                                          return (
+                                            <button 
+                                              key={sub.id}
+                                              onClick={() => setSelectedSubCategoryFilter(sub.id)} 
+                                              className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all whitespace-nowrap flex items-center gap-1 shrink-0 ${selectedSubCategoryFilter === sub.id ? 'bg-blue-600 text-white shadow-xs' : isDarkMode ? 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                                            >
+                                              <span>{sub.icon || '📁'}</span>
+                                              <span>{sub.name}</span>
+                                              <span className="opacity-60 text-[8px]">({subCount})</span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Mobile Quizzes List */}
+                                <div className="flex-1 min-h-0 pt-3 animate-in fade-in duration-300">
+                                  <div className="flex items-center justify-between mb-2">
+                                    <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                                      Quizzes In Folder ({filteredFolderQuizzes.length})
+                                    </h4>
+                                    <span className="text-[9px] font-bold text-slate-400">
+                                      Touch & hold or use ↑↓ rank
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-8">
+                                    {filteredFolderQuizzes.map(q => renderFolderQuizCard(q, false))}
+                                    {filteredFolderQuizzes.length === 0 && renderEmptyFolder()}
+                                  </div>
                                 </div>
                               </div>
 
-                              {/* Search bar inside this folder specifically */}
-                              <div className="relative w-full mt-1">
-                                <input
-                                  type="text"
-                                  value={librarySearchQuery}
-                                  onChange={(e) => setLibrarySearchQuery(e.target.value)}
-                                  placeholder={`Search inside ${currentFolder?.name}...`}
-                                  className={`w-full pl-10 pr-8 py-2 rounded-lg text-xs font-bold outline-none border backdrop-blur-md shadow-xs transition-all ${
-                                    isDarkMode 
-                                      ? 'bg-slate-900 border-slate-800 text-white placeholder-slate-500 focus:border-blue-500/80' 
-                                      : 'bg-white border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500'
-                                  }`}
-                                />
-                                <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none">
-                                  <Search size={13} />
+                              {/* ================================================================= */}
+                              {/* DESKTOP VIEW (>= lg screens): Spacious 2-Column Desktop UI        */}
+                              {/* ================================================================= */}
+                              <div className="hidden lg:flex flex-col flex-1 gap-5">
+                                {/* Desktop Top Navigation Bar */}
+                                <div className={`px-6 py-4 rounded-3xl border shadow-xs backdrop-blur-md flex items-center justify-between gap-4 ${
+                                  isDarkMode ? 'bg-slate-900/80 border-slate-800 shadow-slate-950/40' : 'bg-white/90 border-slate-200 shadow-3xs'
+                                }`}>
+                                  {/* Left: Back button & Breadcrumbs & Practice Tag */}
+                                  <div className="flex items-center gap-3">
+                                    <button
+                                      onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
+                                      className={`px-3.5 py-2 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 border transition-all active:scale-95 shadow-xs cursor-pointer ${
+                                        isDarkMode
+                                          ? 'bg-slate-800 border-slate-700 text-slate-200 hover:text-white hover:bg-slate-700'
+                                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:text-slate-900 hover:bg-white'
+                                      }`}
+                                    >
+                                      ← Back to Library
+                                    </button>
+
+                                    <div className="flex items-center gap-2 text-sm font-bold text-slate-400">
+                                      <span 
+                                        className="hover:underline cursor-pointer"
+                                        onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
+                                      >
+                                        Library
+                                      </span>
+                                      <span>/</span>
+                                      <span className="text-slate-900 dark:text-white font-black flex items-center gap-1.5">
+                                        <span className="text-base">{currentFolder?.icon || '📁'}</span>
+                                        {currentFolder?.name}
+                                      </span>
+                                      {selectedSubCategoryFilter !== 'ALL' && (
+                                        <>
+                                          <span>/</span>
+                                          <span className="text-blue-500 font-black">
+                                            {categories.find(c => c.id === selectedSubCategoryFilter)?.name}
+                                          </span>
+                                        </>
+                                      )}
+                                      <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                                        Practice Folder
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  {/* Right: Desktop Action Buttons */}
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      onClick={() => {
+                                        setSelectedQuizIdsToAdd([]);
+                                        setShowAddQuizzesToFolderModal(true);
+                                      }}
+                                      className="px-3.5 py-2 rounded-2xl text-xs font-black uppercase tracking-wider bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 shadow-sm transition-all active:scale-95 cursor-pointer"
+                                    >
+                                      <FolderPlus size={14} /> + Add Quizzes
+                                    </button>
+
+                                    <button
+                                      onClick={() => {
+                                        setNewFolderParentId(selectedCategoryFilter);
+                                        setShowCreateFolderModal(true);
+                                      }}
+                                      className="px-3.5 py-2 rounded-2xl text-xs font-black uppercase tracking-wider bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition-all active:scale-95 cursor-pointer"
+                                    >
+                                      <Plus size={14} /> New Subfolder
+                                    </button>
+
+                                    <button
+                                      onClick={() => {
+                                        if (currentFolder) {
+                                          setFolderToEdit(currentFolder);
+                                          setEditFolderName(currentFolder.name);
+                                          setEditFolderIcon(currentFolder.icon || '📁');
+                                        }
+                                      }}
+                                      className={`px-3 py-2 rounded-2xl text-xs font-black uppercase tracking-wider border flex items-center gap-1.5 transition-all cursor-pointer ${
+                                        isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-200 hover:text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      <Edit2 size={13} /> Rename
+                                    </button>
+
+                                    <button
+                                      onClick={() => {
+                                        if (currentFolder) {
+                                          setFolderToDelete(currentFolder);
+                                        }
+                                      }}
+                                      className={`px-3 py-2 rounded-2xl text-xs font-black uppercase tracking-wider border flex items-center gap-1.5 transition-all text-red-500 hover:bg-red-500/10 cursor-pointer ${
+                                        isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'
+                                      }`}
+                                    >
+                                      <Trash2 size={13} /> Delete
+                                    </button>
+
+                                    <button
+                                      onClick={() => {
+                                        setIsBulkSelectMode(!isBulkSelectMode);
+                                        if (isBulkSelectMode) setSelectedQuizIds([]);
+                                      }}
+                                      className={`px-3.5 py-2 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all cursor-pointer ${
+                                        isBulkSelectMode
+                                          ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                                          : isDarkMode
+                                            ? 'bg-slate-800 border-slate-700 text-slate-200 hover:text-white'
+                                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      <CheckSquare size={14} />
+                                      {isBulkSelectMode ? 'Exit Selection' : 'Multi-Select'}
+                                    </button>
+                                  </div>
                                 </div>
-                                {librarySearchQuery && (
-                                  <button
-                                    onClick={() => setLibrarySearchQuery('')}
-                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-full"
-                                  >
-                                    <X size={10} />
-                                  </button>
+
+                                {/* Desktop Bulk Actions Banner */}
+                                {isBulkSelectMode && (
+                                  <div className="p-3.5 rounded-3xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 text-white flex items-center justify-between shadow-xl animate-in slide-in-from-top-2 duration-200">
+                                    <div className="flex items-center gap-3">
+                                      <span className="text-xs font-black uppercase tracking-wider bg-white/20 px-3 py-1 rounded-xl">
+                                        {selectedQuizIds.length} Quizzes Selected
+                                      </span>
+                                      <button
+                                        onClick={() => {
+                                          if (selectedQuizIds.length === folderQuizzes.length) {
+                                            setSelectedQuizIds([]);
+                                          } else {
+                                            setSelectedQuizIds(folderQuizzes.map(q => q.id));
+                                          }
+                                        }}
+                                        className="text-xs font-bold underline hover:opacity-80 cursor-pointer"
+                                      >
+                                        {selectedQuizIds.length === folderQuizzes.length ? 'Deselect All' : 'Select All in This Folder'}
+                                      </button>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        disabled={selectedQuizIds.length === 0}
+                                        onClick={() => setShowBulkMoveModal(true)}
+                                        className="px-4 py-2 rounded-xl bg-white text-blue-600 hover:bg-blue-50 font-black text-xs uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+                                      >
+                                        <FolderPlus size={14} /> Move to Another Folder
+                                      </button>
+                                      <button
+                                        disabled={selectedQuizIds.length === 0}
+                                        onClick={handleBulkDeleteQuizzes}
+                                        className="px-4 py-2 rounded-xl bg-red-500 hover:bg-red-600 text-white font-black text-xs uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+                                      >
+                                        <Trash2 size={14} /> Delete Selected ({selectedQuizIds.length})
+                                      </button>
+                                    </div>
+                                  </div>
                                 )}
+
+                                {/* Desktop Split 2-Column Workspace */}
+                                <div className="flex flex-row gap-6 items-start flex-1 min-h-0">
+                                  {/* Left Column: Folder Command Center (w-80) */}
+                                  <div className="w-80 shrink-0 sticky top-4 flex flex-col gap-4">
+                                    {/* Folder Identity Card */}
+                                    <div className={`p-5 rounded-3xl border shadow-sm relative overflow-hidden backdrop-blur-md ${
+                                      isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/95 border-slate-200 shadow-3xs'
+                                    }`}>
+                                      {/* Watermark icon */}
+                                      <div className="absolute -right-3 -bottom-3 text-8xl opacity-10 pointer-events-none select-none">
+                                        {currentFolder?.icon || '📁'}
+                                      </div>
+
+                                      <div className="relative z-10 flex flex-col">
+                                        {/* Large Glass Icon Badge */}
+                                        <div className="w-14 h-14 rounded-2xl flex items-center justify-center text-3xl bg-white/60 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60 shadow-inner shrink-0 mb-3">
+                                          {currentFolder?.icon || '📁'}
+                                        </div>
+
+                                        <h2 className="text-xl font-black tracking-tight uppercase truncate">
+                                          {currentFolder?.name}
+                                        </h2>
+                                        <p className="text-xs text-slate-400 font-medium mt-0.5">
+                                          Interactive Practice Workspace
+                                        </p>
+
+                                        {/* 3-Metric Bento Grid */}
+                                        <div className="grid grid-cols-3 gap-2 mt-4">
+                                          <div className={`p-2.5 rounded-2xl border text-center ${
+                                            isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+                                          }`}>
+                                            <span className="text-base font-black text-blue-500 block leading-tight">{folderQuizzes.length}</span>
+                                            <span className="text-[9px] font-black uppercase text-slate-400 tracking-wider">Tests</span>
+                                          </div>
+                                          <div className={`p-2.5 rounded-2xl border text-center ${
+                                            isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+                                          }`}>
+                                            <span className="text-base font-black text-emerald-500 block leading-tight">{totalQuestions}</span>
+                                            <span className="text-[9px] font-black uppercase text-slate-400 tracking-wider">Questions</span>
+                                          </div>
+                                          <div className={`p-2.5 rounded-2xl border text-center ${
+                                            isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+                                          }`}>
+                                            <span className="text-base font-black text-purple-500 block leading-tight">{subFolders.length}</span>
+                                            <span className="text-[9px] font-black uppercase text-slate-400 tracking-wider">Subfolders</span>
+                                          </div>
+                                        </div>
+
+                                        {/* In-Folder Search Bar */}
+                                        <div className="relative w-full mt-4">
+                                          <input
+                                            type="text"
+                                            value={librarySearchQuery}
+                                            onChange={(e) => setLibrarySearchQuery(e.target.value)}
+                                            placeholder={`Search tests in folder...`}
+                                            className={`w-full pl-9 pr-8 py-2 rounded-2xl text-xs font-bold outline-none border transition-all ${
+                                              isDarkMode 
+                                                ? 'bg-slate-950/80 border-slate-800 text-white placeholder-slate-500 focus:border-blue-500' 
+                                                : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500'
+                                            }`}
+                                          />
+                                          <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
+                                            <Search size={13} />
+                                          </div>
+                                          {librarySearchQuery && (
+                                            <button
+                                              onClick={() => setLibrarySearchQuery('')}
+                                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                            >
+                                              <X size={11} />
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    {/* Subfolders Explorer Card */}
+                                    <div className={`p-4 rounded-3xl border shadow-sm backdrop-blur-md ${
+                                      isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/95 border-slate-200 shadow-3xs'
+                                    }`}>
+                                      <div className="flex items-center justify-between mb-3 px-1">
+                                        <h3 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                                          <Folder size={13} className="text-blue-500" /> Subfolders ({subFolders.length})
+                                        </h3>
+                                        <button
+                                          onClick={() => {
+                                            setNewFolderParentId(selectedCategoryFilter);
+                                            setShowCreateFolderModal(true);
+                                          }}
+                                          className="text-[10px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                                        >
+                                          <Plus size={11} /> New
+                                        </button>
+                                      </div>
+
+                                      <div className="space-y-1.5">
+                                        <button
+                                          onClick={() => setSelectedSubCategoryFilter('ALL')}
+                                          className={`w-full px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-between ${
+                                            selectedSubCategoryFilter === 'ALL'
+                                              ? 'bg-blue-600 text-white shadow-xs'
+                                              : isDarkMode
+                                                ? 'bg-slate-950/50 hover:bg-slate-800 text-slate-300'
+                                                : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
+                                          }`}
+                                        >
+                                          <span className="flex items-center gap-2">
+                                            <span>📁</span> All Tests in Folder
+                                          </span>
+                                          <span className="text-[10px] font-black opacity-70">
+                                            ({folderQuizzes.length})
+                                          </span>
+                                        </button>
+
+                                        {subFolders.map(sub => {
+                                          const subCount = library.filter(q => q.subCategoryId === sub.id).length;
+                                          return (
+                                            <button
+                                              key={sub.id}
+                                              onClick={() => setSelectedSubCategoryFilter(sub.id)}
+                                              className={`w-full px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-between ${
+                                                selectedSubCategoryFilter === sub.id
+                                                  ? 'bg-blue-600 text-white shadow-xs'
+                                                  : isDarkMode
+                                                    ? 'bg-slate-950/50 hover:bg-slate-800 text-slate-300'
+                                                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
+                                              }`}
+                                            >
+                                              <span className="flex items-center gap-2 truncate">
+                                                <span>{sub.icon || '📁'}</span>
+                                                <span className="truncate">{sub.name}</span>
+                                              </span>
+                                              <span className="text-[10px] font-black opacity-70 shrink-0">
+                                                ({subCount})
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Right Column: Quizzes Master Workspace (flex-1) */}
+                                  <div className="flex-1 min-w-0 flex flex-col">
+                                    <div className={`p-4 rounded-3xl border mb-3 flex items-center justify-between gap-4 ${
+                                      isDarkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-white/80 border-slate-200 shadow-3xs'
+                                    }`}>
+                                      <div>
+                                        <h3 className="text-sm font-black uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                                          <span>Quizzes in {selectedSubCategoryFilter !== 'ALL' ? categories.find(c => c.id === selectedSubCategoryFilter)?.name : currentFolder?.name}</span>
+                                          <span className="text-xs font-black px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400">
+                                            {filteredFolderQuizzes.length}
+                                          </span>
+                                        </h3>
+                                        <p className="text-[11px] text-slate-400 font-medium mt-0.5">
+                                          Use ↑↓ buttons to change rank • Click any quiz to select when bulk mode is active
+                                        </p>
+                                      </div>
+                                      <span className="text-xs font-bold text-slate-400 shrink-0">
+                                        Showing {filteredFolderQuizzes.length} of {folderQuizzes.length} tests
+                                      </span>
+                                    </div>
+
+                                    {/* Desktop Quizzes Grid */}
+                                    <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3 pb-12">
+                                      {filteredFolderQuizzes.map(q => renderFolderQuizCard(q, true))}
+                                      {filteredFolderQuizzes.length === 0 && renderEmptyFolder()}
+                                    </div>
+                                  </div>
+                                </div>
                               </div>
                             </div>
                           );
                         })()}
-
-                        {/* Sub-Category Filter Pills if Main Category selected */}
-                        {categories.filter(c => c.parentId === selectedCategoryFilter).length > 0 && (
-                          <div className="mb-5 shrink-0 animate-in fade-in duration-300 delay-100">
-                            <h5 className="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-2">Subfolders</h5>
-                            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-                              <button 
-                                onClick={() => setSelectedSubCategoryFilter('ALL')} 
-                                className={`px-2.5 py-1 rounded-md text-[9.5px] font-extrabold transition-all whitespace-nowrap ${selectedSubCategoryFilter === 'ALL' ? 'bg-blue-600 text-white shadow-3xs' : isDarkMode ? 'bg-slate-900 text-slate-300 border border-slate-800' : 'bg-slate-100 text-slate-700'}`}
-                              >
-                                All Subfolders
-                              </button>
-                              {categories.filter(c => c.parentId === selectedCategoryFilter).map(sub => (
-                                <button 
-                                  key={sub.id} 
-                                  onClick={() => setSelectedSubCategoryFilter(sub.id)} 
-                                  className={`px-2.5 py-1 rounded-md text-[9.5px] font-extrabold transition-all whitespace-nowrap ${selectedSubCategoryFilter === sub.id ? 'bg-blue-600 text-white shadow-3xs' : isDarkMode ? 'bg-slate-900 text-slate-300 border border-slate-800' : 'bg-slate-100 text-slate-700'}`}
-                                >
-                                  {sub.icon || '📁'} {sub.name}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Quizzes Grid layout */}
-                        <div className="flex-1 min-h-0 animate-in fade-in duration-300 delay-150">
-                          <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">Quizzes In Folder</h4>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-8">
-                            {library
-                              .filter(q => {
-                                const matchesMainCat = q.categoryId === selectedCategoryFilter;
-                                const matchesSubCat = selectedSubCategoryFilter === 'ALL' || q.subCategoryId === selectedSubCategoryFilter;
-                                const matchesSearch = !librarySearchQuery.trim() || q.title.toLowerCase().includes(librarySearchQuery.toLowerCase());
-                                return matchesMainCat && matchesSubCat && matchesSearch;
-                              })
-                              .map((q) => {
-                                const catObj = categories.find(c => c.id === q.categoryId);
-                                const subCatObj = categories.find(c => c.id === q.subCategoryId);
-                                
-                                const rootCats = categories.filter(c => !c.parentId);
-                                const catIndex = rootCats.findIndex(c => c.id === q.categoryId);
-                                const tIndex = catIndex >= 0 ? catIndex : 0;
-                                const libThemes = [
-                                  {
-                                    bg: isDarkMode ? 'bg-violet-950/40 hover:bg-violet-900/60' : 'bg-gradient-to-br from-violet-50/80 to-fuchsia-50 border-violet-100',
-                                    border: isDarkMode ? 'border-violet-900/50 hover:border-violet-700' : 'hover:border-violet-300',
-                                  },
-                                  {
-                                    bg: isDarkMode ? 'bg-cyan-950/40 hover:bg-cyan-900/60' : 'bg-gradient-to-br from-cyan-50/80 to-teal-50 border-cyan-100',
-                                    border: isDarkMode ? 'border-cyan-900/50 hover:border-cyan-700' : 'hover:border-cyan-300',
-                                  },
-                                  {
-                                    bg: isDarkMode ? 'bg-rose-950/40 hover:bg-rose-900/60' : 'bg-gradient-to-br from-rose-50/80 to-pink-50 border-rose-100',
-                                    border: isDarkMode ? 'border-rose-900/50 hover:border-rose-700' : 'hover:border-rose-300',
-                                  },
-                                  {
-                                    bg: isDarkMode ? 'bg-amber-950/40 hover:bg-amber-900/60' : 'bg-gradient-to-br from-amber-50/80 to-orange-50 border-amber-100',
-                                    border: isDarkMode ? 'border-amber-900/50 hover:border-amber-700' : 'hover:border-amber-300',
-                                  },
-                                  {
-                                    bg: isDarkMode ? 'bg-emerald-950/40 hover:bg-emerald-900/60' : 'bg-gradient-to-br from-emerald-50/80 to-teal-50 border-emerald-100',
-                                    border: isDarkMode ? 'border-emerald-900/50 hover:border-emerald-700' : 'hover:border-emerald-300',
-                                  }
-                                ];
-                                const lTheme = libThemes[tIndex % libThemes.length];
-
-                                return (
-                                  <div key={q.id} className={`group p-2 rounded-xl border shadow-xs hover:shadow-sm hover:scale-[1.005] transition-all flex items-center gap-2 ${lTheme.bg} ${lTheme.border}`}>
-                                    <TopicImage 
-                                      title={q.title} 
-                                      customUrl={q.thumbnailUrl || catObj?.thumbnailUrl}
-                                      className={`w-8 h-8 shrink-0 rounded-lg object-cover border shadow-3xs ${isDarkMode ? 'border-slate-800' : 'border-slate-150'}`}
-                                    />
-                                    
-                                    <div className="flex-1 min-w-0">
-                                       {editingQuizId === q.id ? (
-                                         <div className="flex items-center gap-1 my-0.5" onClick={e => e.stopPropagation()}>
-                                           <input 
-                                             type="text" 
-                                             value={editingTitleText} 
-                                             onChange={e => setEditingTitleText(e.target.value)} 
-                                             className={`w-full px-2 py-0.5 text-[10px] font-bold border rounded outline-none focus:ring-1 focus:ring-blue-500 ${isDarkMode ? 'bg-slate-800 text-white border-slate-700' : 'bg-slate-50 text-slate-900 border-slate-200'}`}
-                                           />
-                                           <button onClick={(e) => saveRenameQuiz(q.id, e)} className="px-2 py-0.5 bg-blue-600 text-white rounded text-[8px] font-black uppercase tracking-wider shrink-0">Save</button>
-                                         </div>
-                                       ) : (
-                                         <div className="min-w-0">
-                                           <h4 className="font-black text-[11px] sm:text-[12px] leading-tight text-slate-800 dark:text-slate-100 truncate tracking-tight">{q.title}</h4>
-                                           <div className="flex items-center gap-1 mt-1 flex-wrap">
-                                              <span className="text-[7px] font-black uppercase tracking-wider text-blue-500">
-                                                {q.questions.length} QUESTIONS
-                                              </span>
-                                              {catObj && (
-                                                <span className={`text-[6.5px] font-bold px-1 py-0.2 rounded border ${isDarkMode ? 'bg-blue-950/60 text-blue-300 border-blue-900/50' : 'bg-blue-50 text-blue-600 border-blue-100'}`}>
-                                                  {catObj.icon} {catObj.name}
-                                                </span>
-                                              )}
-                                              {subCatObj && (
-                                                <span className={`text-[6.5px] font-bold px-1 py-0.2 rounded border ${isDarkMode ? 'bg-emerald-950/60 text-emerald-300 border-emerald-900/50' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`}>
-                                                  {subCatObj.name}
-                                                </span>
-                                              )}
-                                           </div>
-                                         </div>
-                                       )}
-                                    </div>
-
-                                     <div className="flex items-center gap-1 shrink-0">
-                                       <button 
-                                         onClick={() => handleInitiateQuiz(q)}
-                                         className="px-3 py-1 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-xl font-black text-[9px] uppercase tracking-widest hover:from-emerald-400 hover:to-teal-400 transition-all shadow-md shadow-emerald-500/30 active:scale-95 flex items-center gap-1">
-                                         <Play size={10} fill="currentColor" /> START
-                                       </button>
-                                       <div className="relative">
-                                         <button 
-                                           onClick={(e) => { e.stopPropagation(); setActiveMenuQuizId(activeMenuQuizId === q.id ? null : q.id); }}
-                                           className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-all"
-                                           title="More Options"
-                                         >
-                                           <MoreVertical size={12} />
-                                         </button>
-
-                                         {activeMenuQuizId === q.id && (
-                                           <div className="absolute right-0 top-full mt-1 w-40 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
-                                             <button 
-                                               onClick={(e) => { 
-                                                 e.stopPropagation();
-                                                 setActiveMenuQuizId(null); 
-                                                 setAuditTargetQuiz(q);
-                                                 setShowAiAuditModal(true);
-                                               }}
-                                               className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-1.5"
-                                             >
-                                               <ShieldCheck size={11} /> AI Audit & Fix Keys
-                                             </button>
-                                             <button 
-                                               onClick={(e) => { setActiveMenuQuizId(null); startRenameQuiz(q, e); }}
-                                               className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
-                                             >
-                                               <Edit2 size={11} /> Rename
-                                             </button>
-                                             <button 
-                                               onClick={(e) => { 
-                                                 setActiveMenuQuizId(null); 
-                                                 setTransferModalQuiz(q);
-                                                 setTransferCatId(q.categoryId || '');
-                                                 setTransferSubCatId(q.subCategoryId || '');
-                                               }}
-                                               className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-1.5"
-                                             >
-                                               <FolderPlus size={11} /> Transfer Category
-                                             </button>
-                                             <div className="h-px bg-slate-100 dark:bg-slate-800 my-0.5 mx-1.5" />
-                                             <button 
-                                               onClick={(e) => {
-                                                 e.stopPropagation();
-                                                 setActiveMenuQuizId(null);
-                                                 setQuizToDelete(q.id);
-                                               }} 
-                                               className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-1.5"
-                                             >
-                                               <Trash2 size={11} /> Delete Quiz
-                                             </button>
-                                           </div>
-                                         )}
-                                       </div>
-                                     </div>
-                                  </div>
-                                );
-                              })}
-                            {library.filter(q => q.categoryId === selectedCategoryFilter).length === 0 && (
-                              <div className="col-span-full py-12 text-center opacity-40 text-[10px] font-bold uppercase tracking-widest">No quizzes inside this folder...</div>
-                            )}
-                          </div>
-                        </div>
                       </motion.div>
                     )}
-                  </AnimatePresence>
+                  </AnimatePresence>,
+                  document.body
+                )}
                </div>
             )}
 
@@ -3032,7 +4939,7 @@ const App: React.FC = () => {
                     {bookmarks.length > 0 && <button onClick={startBookmarkPractice} className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl font-bold text-[8.5px] uppercase tracking-widest flex items-center gap-1 shadow-sm active:scale-95 transition-all"><Play size={11} fill="currentColor" /> Practice Session ({bookmarks.length})</button>}
                   </div>
                   <div className="space-y-2.5">
-                    {bookmarks.map((b, i) => (
+                    {bookmarks.filter(b => b && b.question).map((b, i) => (
                       <div key={i} className={`p-3 sm:p-4 rounded-xl border ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-2xs'}`}>
                          <div className="flex items-start justify-between gap-2 mb-2">
                            <h4 className="text-xs font-bold leading-snug">{b.question.question}</h4>
@@ -3224,11 +5131,12 @@ const App: React.FC = () => {
             onSaveQuestion={handleBookmark}
             onUpdateQuiz={handleUpdateQuiz}
             onFetchNext={quiz.isInfinite ? handleFetchNextQuestion : undefined} 
-            savedIds={new Set(bookmarks.map(b => b.question.id))} 
+            savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))} 
             timePerQuestion={quizConfig.timePerQuestion}
             initialQuestionIndex={pausedQuizState?.index || 0}
             initialAnswers={pausedQuizState?.answers || []}
             initialTimer={pausedQuizState?.timer || 0}
+            userName={user?.displayName || user?.email?.split('@')[0] || 'Rohit'}
           />
         )}
 
@@ -3245,7 +5153,7 @@ const App: React.FC = () => {
                 handleInitiateQuiz(quiz);
               }}
               onBookmark={handleBookmark}
-              savedIds={new Set(bookmarks.map(b => b.question.id))}
+              savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))}
               onExplain={(q, selectedIdx) => {
                 setExplainModalQuestion(q);
                 setExplainModalUserSelected(selectedIdx);
@@ -3271,7 +5179,7 @@ const App: React.FC = () => {
                 handleInitiateQuiz(retryQuiz);
               }}
               onBookmark={handleBookmark}
-              savedIds={new Set(bookmarks.map(b => b.question.id))}
+              savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))}
               onExplain={(q, selectedIdx) => {
                 setExplainModalQuestion(q);
                 setExplainModalUserSelected(selectedIdx);
@@ -3780,7 +5688,7 @@ const App: React.FC = () => {
           isDarkMode={isDarkMode}
           onApplyFixedQuiz={(updatedQuiz) => {
             // If quiz exists in library, update it
-            const existingIdx = library.findIndex(l => l.quiz.id === updatedQuiz.id);
+            const existingIdx = library.findIndex(l => l.id === updatedQuiz.id);
             if (existingIdx !== -1) {
               const updatedLib = [...library];
               updatedLib[existingIdx] = {
@@ -3788,22 +5696,43 @@ const App: React.FC = () => {
                 ...updatedQuiz
               };
               setLibrary(updatedLib);
+              localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
               localStorage.setItem('quizzly_library', JSON.stringify(updatedLib));
+              phoneStorageService.saveItem('qf_lib_v4', updatedLib);
             } else {
               // If it's a newly audited quiz (e.g. from pasted JSON), add it to library
               const newStored: StoredQuiz = {
                 ...updatedQuiz,
-                // savedAt is not in StoredQuiz, maybe it doesn't matter or it's part of it
               };
               const updatedLib = [newStored, ...library];
               setLibrary(updatedLib);
+              localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
               localStorage.setItem('quizzly_library', JSON.stringify(updatedLib));
+              phoneStorageService.saveItem('qf_lib_v4', updatedLib);
             }
 
             if (quiz && quiz.id === updatedQuiz.id) {
               setQuiz(updatedQuiz);
             }
             setSuccessMessage(`✓ AI Audit applied! ${updatedQuiz.questions.length} questions verified & updated.`);
+            setTimeout(() => setSuccessMessage(null), 4000);
+          }}
+        />
+      )}
+
+      {/* AI TRANSLATE MODAL */}
+      {showAiTranslateModal && translateTargetQuiz && (
+        <AiTranslateModal
+          isOpen={showAiTranslateModal}
+          onClose={() => {
+            setShowAiTranslateModal(false);
+            setTranslateTargetQuiz(null);
+          }}
+          quiz={translateTargetQuiz}
+          isDarkMode={isDarkMode}
+          onQuizTranslated={(updatedQuiz) => {
+            handleUpdateQuiz(updatedQuiz);
+            setSuccessMessage(`✓ AI Translation complete! "${updatedQuiz.title}" is now bilingual.`);
             setTimeout(() => setSuccessMessage(null), 4000);
           }}
         />
@@ -3825,7 +5754,7 @@ const App: React.FC = () => {
       )}
 
       {appState === 'IDLE' && (
-        <nav className={`fixed bottom-4 left-1/2 -translate-x-1/2 backdrop-blur-xl border px-3 py-2.5 sm:py-3 rounded-3xl shadow-2xl shadow-blue-500/15 flex items-center gap-1.5 sm:gap-2 z-[90] ${isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white/95 border-slate-200'}`}>
+        <nav className={`lg:hidden fixed bottom-4 left-1/2 -translate-x-1/2 backdrop-blur-xl border px-3 py-2.5 sm:py-3 rounded-3xl shadow-2xl shadow-blue-500/15 flex items-center gap-1.5 sm:gap-2 z-[90] ${isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white/95 border-slate-200'}`}>
            <TabButton active={tab === 'HOME'} onClick={() => navigateTo('HOME')} icon={<Home />} label="Home" isDarkMode={isDarkMode} />
            <TabButton active={tab === 'AI_PROMPT'} onClick={() => navigateTo('AI_PROMPT')} icon={<Sparkles />} label="Forge" isDarkMode={isDarkMode} />
            <TabButton active={tab === 'LIBRARY'} onClick={() => navigateTo('LIBRARY')} icon={<LayoutGrid />} label="Library" isDarkMode={isDarkMode} />
@@ -3926,6 +5855,424 @@ const App: React.FC = () => {
                  </button>
               </div>
            </div>
+        </div>
+      )}
+
+      {/* BULK MOVE TO FOLDER MODAL */}
+      {showBulkMoveModal && (
+        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+           <div className="bg-white dark:bg-slate-900 w-full max-w-md p-6 sm:p-7 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200">
+              <button 
+                onClick={() => setShowBulkMoveModal(false)} 
+                className="absolute top-5 right-5 text-slate-400 hover:text-red-500 p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                 <X size={18} />
+              </button>
+
+              <div className="flex items-center gap-3 mb-5">
+                 <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                    <FolderPlus size={20} />
+                 </div>
+                 <div>
+                    <h3 className="text-base font-black uppercase tracking-tight text-slate-900 dark:text-white">Move Quizzes</h3>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                       Moving {selectedQuizIds.length} selected {selectedQuizIds.length === 1 ? 'quiz' : 'quizzes'}
+                    </p>
+                 </div>
+              </div>
+
+              <div className="space-y-4 mb-6">
+                 <div>
+                    <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1.5">Target Main Folder</label>
+                    <select
+                      value={bulkMoveTargetCatId}
+                      onChange={(e) => {
+                        setBulkMoveTargetCatId(e.target.value);
+                        setBulkMoveTargetSubCatId('');
+                      }}
+                      className={`w-full p-3 rounded-xl border text-xs font-bold outline-none transition-all ${
+                        isDarkMode
+                          ? 'bg-slate-800 border-slate-700 text-white focus:border-emerald-500'
+                          : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-emerald-500'
+                      }`}
+                    >
+                      <option value="">📂 All Folders / Root (No Folder)</option>
+                      {categories.filter(c => !c.parentId).map(c => (
+                        <option key={c.id} value={c.id}>{c.icon || '📁'} {c.name}</option>
+                      ))}
+                    </select>
+                 </div>
+
+                 {bulkMoveTargetCatId && categories.filter(c => c.parentId === bulkMoveTargetCatId).length > 0 && (
+                   <div>
+                      <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1.5">Target Sub-folder (Optional)</label>
+                      <select
+                        value={bulkMoveTargetSubCatId}
+                        onChange={(e) => setBulkMoveTargetSubCatId(e.target.value)}
+                        className={`w-full p-3 rounded-xl border text-xs font-bold outline-none transition-all ${
+                          isDarkMode
+                            ? 'bg-slate-800 border-slate-700 text-white focus:border-emerald-500'
+                            : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-emerald-500'
+                        }`}
+                      >
+                        <option value="">None (Place in main folder)</option>
+                        {categories.filter(c => c.parentId === bulkMoveTargetCatId).map(sub => (
+                          <option key={sub.id} value={sub.id}>{sub.icon || '📁'} {sub.name}</option>
+                        ))}
+                      </select>
+                   </div>
+                 )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                 <button
+                   onClick={() => setShowBulkMoveModal(false)}
+                   className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                 >
+                   Cancel
+                 </button>
+                 <button
+                   onClick={handleBulkMoveQuizzes}
+                   className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-500/20 transition-all flex items-center justify-center gap-1.5"
+                 >
+                   <FolderPlus size={14} /> Move Here
+                 </button>
+              </div>
+           </div>
+        </div>
+      )}
+
+      {/* POSITION REORDERING MODAL */}
+      {positionTargetQuiz && (
+        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+           <div className="bg-white dark:bg-slate-900 w-full max-w-sm p-6 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200">
+              <button 
+                onClick={() => setPositionTargetQuiz(null)} 
+                className="absolute top-5 right-5 text-slate-400 hover:text-red-500 p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                 <X size={18} />
+              </button>
+
+              <div className="flex items-center gap-3 mb-4">
+                 <div className="w-10 h-10 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center font-black text-sm">
+                    <ArrowUpDown size={18} />
+                 </div>
+                 <div className="min-w-0">
+                    <h3 className="text-sm font-black uppercase tracking-tight text-slate-900 dark:text-white truncate">Change Quiz Position</h3>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                       Current Rank: #{library.findIndex(item => item.id === positionTargetQuiz.id) + 1} of {library.length}
+                    </p>
+                 </div>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 mb-4">
+                 <h4 className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">{positionTargetQuiz.title}</h4>
+              </div>
+
+              <div className="mb-5">
+                 <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1.5">New Position Rank (1 to {library.length})</label>
+                 <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setPositionInputValue(prev => Math.max(1, prev - 1))}
+                      className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 font-black text-sm flex items-center justify-center transition-colors"
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={library.length}
+                      value={positionInputValue}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value);
+                        if (!isNaN(val)) setPositionInputValue(val);
+                      }}
+                      className={`flex-1 text-center py-2 px-3 rounded-xl border text-sm font-black outline-none transition-all ${
+                        isDarkMode
+                          ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500'
+                          : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-500'
+                      }`}
+                    />
+                    <button
+                      onClick={() => setPositionInputValue(prev => Math.min(library.length, prev + 1))}
+                      className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 font-black text-sm flex items-center justify-center transition-colors"
+                    >
+                      +
+                    </button>
+                 </div>
+
+                 {/* Quick Jump Buttons */}
+                 <div className="flex items-center justify-between gap-2 mt-2">
+                    <button
+                      onClick={() => setPositionInputValue(1)}
+                      className="px-2.5 py-1 rounded-lg text-[8.5px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+                    >
+                      Top (#1)
+                    </button>
+                    <button
+                      onClick={() => setPositionInputValue(Math.round(library.length / 2))}
+                      className="px-2.5 py-1 rounded-lg text-[8.5px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+                    >
+                      Middle (#{Math.round(library.length / 2)})
+                    </button>
+                    <button
+                      onClick={() => setPositionInputValue(library.length)}
+                      className="px-2.5 py-1 rounded-lg text-[8.5px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+                    >
+                      Bottom (#{library.length})
+                    </button>
+                 </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                 <button
+                   onClick={() => setPositionTargetQuiz(null)}
+                   className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                 >
+                   Cancel
+                 </button>
+                 <button
+                   onClick={() => setExactQuizPosition(positionTargetQuiz.id, positionInputValue)}
+                   className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-1"
+                 >
+                   Apply Position
+                 </button>
+              </div>
+           </div>
+        </div>
+      )}
+      {/* RENAME / EDIT FOLDER MODAL */}
+      {folderToEdit && (
+        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md p-6 sm:p-7 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200">
+            <button 
+              onClick={() => setFolderToEdit(null)} 
+              className="absolute top-5 right-5 text-slate-400 hover:text-red-500 p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X size={18} />
+            </button>
+
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-10 h-10 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <Edit2 size={20} />
+              </div>
+              <div>
+                <h3 className="text-base font-black uppercase tracking-tight text-slate-900 dark:text-white">Rename Folder</h3>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  Update folder title and emoji
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-4 mb-6">
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">Folder Name</label>
+                <input 
+                  type="text"
+                  value={editFolderName}
+                  onChange={e => setEditFolderName(e.target.value)}
+                  placeholder="Folder name"
+                  className="w-full p-3.5 border rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50"
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">Icon / Emoji</label>
+                <div className="grid grid-cols-7 gap-1.5 max-h-24 overflow-y-auto p-1 border rounded-2xl dark:border-slate-800">
+                  {['📁', '🌍', '⚛️', '📜', '⚖️', '📍', '🔬', '🧪', '💻', '📐', '🧬', '🚀', '🎨', '🎶', '🧠', '📈', '🏥', '⚽', '🌱', '⚙️', '📚'].map(emoji => (
+                    <button
+                      key={emoji}
+                      onClick={() => setEditFolderIcon(emoji)}
+                      type="button"
+                      className={`p-2 rounded-xl text-base transition-all ${editFolderIcon === emoji ? 'bg-blue-500/20 ring-2 ring-blue-500' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setFolderToEdit(null)}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleUpdateFolder}
+                disabled={!editFolderName.trim()}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-500/20 disabled:opacity-50 transition-all flex items-center justify-center gap-1 cursor-pointer"
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE FOLDER CONFIRMATION MODAL */}
+      {folderToDelete && (
+        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-sm p-6 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200">
+            <button 
+              onClick={() => setFolderToDelete(null)} 
+              className="absolute top-5 right-5 text-slate-400 hover:text-red-500 p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X size={18} />
+            </button>
+
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-11 h-11 rounded-2xl bg-red-500/10 text-red-500 flex items-center justify-center shrink-0">
+                <Trash2 size={22} />
+              </div>
+              <div>
+                <h3 className="text-base font-black uppercase tracking-tight text-slate-900 dark:text-white">Delete Folder?</h3>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  {folderToDelete.icon || '📁'} {folderToDelete.name}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-5">
+              Are you sure you want to delete this folder? This folder and all tests inside will be <strong>permanently deleted</strong> from MongoDB and device storage.
+            </p>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setFolderToDelete(null)}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => handleDeleteFolder(folderToDelete.id)}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-500 text-white shadow-md shadow-red-500/20 transition-all flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Trash2 size={13} /> Delete Folder
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADD QUIZZES TO FOLDER MODAL */}
+      {showAddQuizzesToFolderModal && (
+        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-lg p-6 sm:p-7 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200 flex flex-col max-h-[85vh]">
+            <button 
+              onClick={() => {
+                setShowAddQuizzesToFolderModal(false);
+                setSelectedQuizIdsToAdd([]);
+              }} 
+              className="absolute top-5 right-5 text-slate-400 hover:text-red-500 p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X size={18} />
+            </button>
+
+            <div className="flex items-center gap-3 mb-4 shrink-0">
+              <div className="w-11 h-11 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <FolderPlus size={22} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-black uppercase tracking-tight text-slate-900 dark:text-white truncate">
+                  Add to "{categories.find(c => c.id === selectedCategoryFilter)?.name || 'Folder'}"
+                </h3>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  Select quizzes to move into this folder
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                {selectedQuizIdsToAdd.length} selected
+              </span>
+              <button
+                onClick={() => {
+                  const availableQuizzes = library.filter(q => q.categoryId !== selectedCategoryFilter);
+                  if (selectedQuizIdsToAdd.length === availableQuizzes.length) {
+                    setSelectedQuizIdsToAdd([]);
+                  } else {
+                    setSelectedQuizIdsToAdd(availableQuizzes.map(q => q.id));
+                  }
+                }}
+                className="text-[10px] font-bold text-blue-500 hover:underline cursor-pointer"
+              >
+                {selectedQuizIdsToAdd.length === library.filter(q => q.categoryId !== selectedCategoryFilter).length ? 'Deselect All' : 'Select All'}
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1 min-h-0">
+              {library.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400 font-bold uppercase tracking-wider">
+                  No quizzes in library
+                </div>
+              ) : (
+                library.map(q => {
+                  const isAlreadyIn = q.categoryId === selectedCategoryFilter;
+                  const isChecked = selectedQuizIdsToAdd.includes(q.id);
+
+                  return (
+                    <div
+                      key={q.id}
+                      onClick={() => {
+                        if (isChecked) {
+                          setSelectedQuizIdsToAdd(prev => prev.filter(id => id !== q.id));
+                        } else {
+                          setSelectedQuizIdsToAdd(prev => [...prev, q.id]);
+                        }
+                      }}
+                      className={`p-3 rounded-2xl border cursor-pointer flex items-center justify-between gap-3 transition-all ${
+                        isChecked
+                          ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-400/80 shadow-xs'
+                          : isDarkMode
+                            ? 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800'
+                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className={`w-5 h-5 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+                          isChecked ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-300 dark:border-slate-600'
+                        }`}>
+                          {isChecked && <Check size={12} />}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-800 dark:text-white truncate">
+                            {q.quiz?.title || 'Untitled Quiz'}
+                          </p>
+                          <p className="text-[9.5px] text-slate-400 font-medium">
+                            {q.quiz?.questions?.length || 0} Questions {isAlreadyIn ? '• Currently in this folder' : ''}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 mt-4 pt-3 border-t dark:border-slate-800 shrink-0">
+              <button
+                onClick={() => {
+                  setShowAddQuizzesToFolderModal(false);
+                  setSelectedQuizIdsToAdd([]);
+                }}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={selectedQuizIdsToAdd.length === 0}
+                onClick={() => handleAddQuizzesToFolder(selectedCategoryFilter, selectedQuizIdsToAdd)}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-500/20 disabled:opacity-50 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <FolderPlus size={14} /> Add ({selectedQuizIdsToAdd.length})
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

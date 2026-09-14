@@ -68,6 +68,29 @@
         .animate-pulse-glow {
             animation: pulse-glow 2s ease-in-out infinite;
         }
+        @keyframes quiz-shake {
+            0%, 100% { transform: translateX(0); }
+            15%, 45%, 75% { transform: translateX(-8px); }
+            30%, 60%, 90% { transform: translateX(8px); }
+        }
+        .animate-quiz-shake {
+            animation: quiz-shake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+        }
+        @keyframes quiz-success-pop {
+            0% { transform: scale(0.95); }
+            50% { transform: scale(1.03); }
+            100% { transform: scale(1); }
+        }
+        .animate-quiz-success {
+            animation: quiz-success-pop 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) both;
+        }
+        @keyframes quiz-glow-pulse {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.4); }
+            50% { box-shadow: 0 0 0 8px rgba(22, 163, 74, 0); }
+        }
+        .animate-quiz-correct-glow {
+            animation: quiz-glow-pulse 1.5s infinite;
+        }
         .no-scrollbar::-webkit-scrollbar {
             display: none;
         }
@@ -97,6 +120,19 @@
 
     <!-- Safety script to handle stale caches and service workers -->
     <script>
+      // Clean any stale script caches from previous SW versions
+      try {
+        if ('caches' in window) {
+          caches.keys().then(function(names) {
+            names.forEach(function(name) {
+              if (name !== 'quizflash-v3.3-assets') {
+                caches.delete(name);
+              }
+            });
+          }).catch(function() {});
+        }
+      } catch (e) {}
+
       // Register or update Service Worker
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {

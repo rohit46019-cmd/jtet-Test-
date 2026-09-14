@@ -10,7 +10,9 @@ import {
   generateServerBatchQuestions,
   generateServerSingleQuestion,
   generateServerQuizFromText,
-  generateServerQuizFromPrompt
+  generateServerQuizFromPrompt,
+  translateServerQuizQuestions,
+  translateServerQuestion
 } from './server/aiService.ts';
 
 dotenv.config();
@@ -35,137 +37,7 @@ interface LocalData {
   settings: { [key: string]: any };
 }
 
-const DEFAULT_STARTER_CATEGORIES = [
-  {
-    id: 'cat_gk',
-    name: 'General Knowledge & Current Affairs',
-    parentId: null,
-    thumbnailUrl: 'https://images.unsplash.com/photo-1457369804613-52c61a468e7d?w=600&auto=format&fit=crop&q=80',
-    color: '#3b82f6',
-    createdAt: 1700000000000
-  },
-  {
-    id: 'sub_gk_history',
-    name: 'Indian & World History',
-    parentId: 'cat_gk',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1461360370896-922624d12aa1?w=600&auto=format&fit=crop&q=80',
-    color: '#2563eb',
-    createdAt: 1700000000001
-  },
-  {
-    id: 'sub_gk_polity',
-    name: 'Indian Polity & Constitution',
-    parentId: 'cat_gk',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?w=600&auto=format&fit=crop&q=80',
-    color: '#1d4ed8',
-    createdAt: 1700000000002
-  },
-  {
-    id: 'sub_gk_geography',
-    name: 'Geography & Environment',
-    parentId: 'cat_gk',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1524661135-423995f22d0b?w=600&auto=format&fit=crop&q=80',
-    color: '#1e40af',
-    createdAt: 1700000000003
-  },
-  {
-    id: 'cat_science',
-    name: 'Science & Technology',
-    parentId: null,
-    thumbnailUrl: 'https://images.unsplash.com/photo-1532094349884-543bc11b234d?w=600&auto=format&fit=crop&q=80',
-    color: '#10b981',
-    createdAt: 1700000000010
-  },
-  {
-    id: 'sub_sci_physics',
-    name: 'Physics',
-    parentId: 'cat_science',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1636466497217-26a8cbeaf0aa?w=600&auto=format&fit=crop&q=80',
-    color: '#059669',
-    createdAt: 1700000000011
-  },
-  {
-    id: 'sub_sci_chemistry',
-    name: 'Chemistry',
-    parentId: 'cat_science',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1532187863486-abf9dbad1b69?w=600&auto=format&fit=crop&q=80',
-    color: '#047857',
-    createdAt: 1700000000012
-  },
-  {
-    id: 'sub_sci_biology',
-    name: 'Biology & Health',
-    parentId: 'cat_science',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1530026405186-ed1f139313f8?w=600&auto=format&fit=crop&q=80',
-    color: '#065f46',
-    createdAt: 1700000000013
-  },
-  {
-    id: 'sub_sci_cs',
-    name: 'Computer Science & AI',
-    parentId: 'cat_science',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?w=600&auto=format&fit=crop&q=80',
-    color: '#0f766e',
-    createdAt: 1700000000014
-  },
-  {
-    id: 'cat_aptitude',
-    name: 'Mathematics & Reasoning',
-    parentId: null,
-    thumbnailUrl: 'https://images.unsplash.com/photo-1509228468518-180dd4864904?w=600&auto=format&fit=crop&q=80',
-    color: '#8b5cf6',
-    createdAt: 1700000000020
-  },
-  {
-    id: 'sub_apt_quant',
-    name: 'Quantitative Aptitude',
-    parentId: 'cat_aptitude',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1635070041078-e363dbe005cb?w=600&auto=format&fit=crop&q=80',
-    color: '#7c3aed',
-    createdAt: 1700000000021
-  },
-  {
-    id: 'sub_apt_reasoning',
-    name: 'Logical Reasoning',
-    parentId: 'cat_aptitude',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1606326608606-aa0b62935f2b?w=600&auto=format&fit=crop&q=80',
-    color: '#6d28d9',
-    createdAt: 1700000000022
-  },
-  {
-    id: 'cat_exams',
-    name: 'Competitive Exams Prep',
-    parentId: null,
-    thumbnailUrl: 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=600&auto=format&fit=crop&q=80',
-    color: '#f59e0b',
-    createdAt: 1700000000030
-  },
-  {
-    id: 'sub_exam_upsc',
-    name: 'UPSC & Civil Services',
-    parentId: 'cat_exams',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1455390582262-044cdead277a?w=600&auto=format&fit=crop&q=80',
-    color: '#d97706',
-    createdAt: 1700000000031
-  },
-  {
-    id: 'sub_exam_ssc',
-    name: 'SSC CGL / CHSL',
-    parentId: 'cat_exams',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&auto=format&fit=crop&q=80',
-    color: '#b45309',
-    createdAt: 1700000000032
-  },
-  {
-    id: 'sub_exam_banking',
-    name: 'Banking & IBPS / SBI',
-    parentId: 'cat_exams',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1601597111158-2fceff292cdc?w=600&auto=format&fit=crop&q=80',
-    color: '#92400e',
-    createdAt: 1700000000033
-  }
-];
-
+// User-defined categories only - no default categories
 function loadLocalData(): LocalData {
   try {
     if (!fs.existsSync(DATA_DIR)) {
@@ -175,9 +47,14 @@ function loadLocalData(): LocalData {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
       if (!parsed.reports) parsed.reports = [];
-      if (!parsed.categories || parsed.categories.length === 0) {
-        parsed.categories = [...DEFAULT_STARTER_CATEGORIES];
-      }
+      if (!parsed.categories) parsed.categories = [];
+      parsed.categories = parsed.categories.filter((c: any) => 
+        !c.id?.startsWith('cat_gk') && !c.id?.startsWith('sub_gk_') && 
+        !c.id?.startsWith('cat_sci') && !c.id?.startsWith('sub_sci_') && 
+        !c.id?.startsWith('cat_apt') && !c.id?.startsWith('sub_apt_') && 
+        !c.id?.startsWith('cat_exam') && !c.id?.startsWith('sub_exam_') &&
+        !c.id?.startsWith('cat_178922515')
+      );
       return parsed;
     }
   } catch (e) {
@@ -185,7 +62,7 @@ function loadLocalData(): LocalData {
   }
   return {
     quizzes: [],
-    categories: [...DEFAULT_STARTER_CATEGORIES],
+    categories: [],
     users: [],
     reports: [],
     settings: {
@@ -491,13 +368,21 @@ app.post('/api/upload', async (req, res) => {
 
     let savedQuizDoc: any = null;
     if (quizData && Array.isArray(quizData.questions)) {
-      const quizId = quizData.id || new ObjectId().toString();
+      const titleNorm = (quizData.title || '').toString().trim().toLowerCase();
+      const existingMatch = localStore.quizzes.find(q => {
+        if (quizData.id && q.id === quizData.id) return true;
+        if (titleNorm && (q.title || '').toString().trim().toLowerCase() === titleNorm) return true;
+        return false;
+      });
+
+      const quizId = quizData.id || (existingMatch ? existingMatch.id : new ObjectId().toString());
       savedQuizDoc = {
+        ...(existingMatch || {}),
         ...quizData,
         id: quizId,
         sourceFileId: fileId,
         sourceFileName: fileName,
-        createdAt: quizData.createdAt || timestamp,
+        createdAt: existingMatch?.createdAt || quizData.createdAt || timestamp,
         updatedAt: timestamp
       };
 
@@ -508,6 +393,8 @@ app.post('/api/upload', async (req, res) => {
       } else {
         localStore.quizzes.unshift(savedQuizDoc);
       }
+      const { unique } = deduplicateQuizzes(localStore.quizzes);
+      localStore.quizzes = unique;
       saveLocalData();
     }
 
@@ -540,36 +427,114 @@ app.post('/api/upload', async (req, res) => {
 });
 
 // --- QUIZZES API ---
+function deduplicateQuizzes(quizzes: any[]): { unique: any[]; duplicateIds: string[] } {
+  const seenIds = new Set<string>();
+  const seenFingerprints = new Set<string>();
+  const unique: any[] = [];
+  const duplicateIds: string[] = [];
+
+  for (const q of quizzes) {
+    if (!q) continue;
+    const id = (q.id || (q._id ? q._id.toString() : '')).toString().trim();
+    if (!id) continue;
+
+    // Check by ID
+    if (seenIds.has(id)) {
+      duplicateIds.push(id);
+      continue;
+    }
+
+    // Content fingerprint based on title and questions length + first question
+    const titleNorm = (q.title || '').toString().trim().toLowerCase();
+    const qCount = Array.isArray(q.questions) ? q.questions.length : 0;
+    const firstQText = (Array.isArray(q.questions) && q.questions[0]?.question)
+      ? q.questions[0].question.toString().trim().toLowerCase().slice(0, 50)
+      : '';
+    const fingerprint = `${titleNorm}___${qCount}___${firstQText}`;
+
+    if (fingerprint && fingerprint !== '___0___' && seenFingerprints.has(fingerprint)) {
+      duplicateIds.push(id);
+      continue; // Skip duplicate quiz with same content
+    }
+
+    seenIds.add(id);
+    if (fingerprint && fingerprint !== '___0___') {
+      seenFingerprints.add(fingerprint);
+    }
+
+    unique.push({
+      ...q,
+      id
+    });
+  }
+
+  return { unique, duplicateIds };
+}
+
 app.get('/api/quizzes', async (req, res) => {
   try {
     const database = await connectToMongoDB();
     if (database) {
-      const quizzes = await database.collection('quizzes').find({}).sort({ createdAt: -1 }).toArray();
+      const quizzes = await database.collection('quizzes').find({}).sort({ order: 1, createdAt: -1 }).toArray();
       const formatted = quizzes.map((q: any) => ({
         ...q,
         id: q.id || q._id.toString(),
         _id: q._id.toString()
       }));
+
+      const { unique, duplicateIds } = deduplicateQuizzes(formatted);
+
+      // Clean up duplicates from MongoDB in background
+      if (duplicateIds.length > 0) {
+        database.collection('quizzes').deleteMany({
+          id: { $in: duplicateIds }
+        }).catch(e => console.warn('Could not remove duplicate quizzes from Mongo:', e));
+      }
+
       // Keep local store in sync
-      localStore.quizzes = formatted;
+      localStore.quizzes = unique;
       saveLocalData();
-      return res.json(formatted);
+      return res.json(unique);
     }
   } catch (err) {
     console.warn('Mongo fetch quizzes error, falling back to local:', err);
   }
 
-  // Fallback to local store
+  // Fallback to local store with deduplication
+  const { unique } = deduplicateQuizzes(localStore.quizzes);
+  localStore.quizzes = unique;
+  saveLocalData();
   res.json(localStore.quizzes);
 });
 
 app.post('/api/quizzes', async (req, res) => {
   const quiz = req.body;
-  const quizId = quiz.id || new ObjectId().toString();
+  const titleNorm = (quiz.title || '').toString().trim().toLowerCase();
+  const qCount = Array.isArray(quiz.questions) ? quiz.questions.length : 0;
+  const firstQText = (Array.isArray(quiz.questions) && quiz.questions[0]?.question)
+    ? quiz.questions[0].question.toString().trim().toLowerCase().slice(0, 50)
+    : '';
+
+  // Check if an existing quiz has identical id OR identical content (to avoid double adding)
+  let existing = localStore.quizzes.find(q => {
+    if (quiz.id && q.id === quiz.id) return true;
+    if (titleNorm && qCount > 0) {
+      const otherTitleNorm = (q.title || '').toString().trim().toLowerCase();
+      const otherQCount = Array.isArray(q.questions) ? q.questions.length : 0;
+      const otherFirstQ = (Array.isArray(q.questions) && q.questions[0]?.question)
+        ? q.questions[0].question.toString().trim().toLowerCase().slice(0, 50)
+        : '';
+      return otherTitleNorm === titleNorm && otherQCount === qCount && otherFirstQ === firstQText;
+    }
+    return false;
+  });
+
+  const quizId = quiz.id || (existing ? existing.id : new ObjectId().toString());
   const docToSave = {
+    ...(existing || {}),
     ...quiz,
     id: quizId,
-    createdAt: quiz.createdAt || Date.now(),
+    createdAt: existing?.createdAt || quiz.createdAt || Date.now(),
     updatedAt: Date.now()
   };
 
@@ -586,16 +551,101 @@ app.post('/api/quizzes', async (req, res) => {
     console.warn('Mongo save quiz error:', err);
   }
 
-  // Always update local store
+  // Always update local store without duplicates
   const existingIdx = localStore.quizzes.findIndex(q => q.id === quizId);
   if (existingIdx >= 0) {
     localStore.quizzes[existingIdx] = docToSave;
   } else {
     localStore.quizzes.unshift(docToSave);
   }
+  const { unique } = deduplicateQuizzes(localStore.quizzes);
+  localStore.quizzes = unique;
   saveLocalData();
 
   res.json(docToSave);
+});
+
+// Bulk move quizzes to folder / subfolder
+app.post('/api/quizzes/bulk-move', async (req, res) => {
+  const { quizIds, categoryId, subCategoryId } = req.body;
+  if (!Array.isArray(quizIds) || quizIds.length === 0) {
+    return res.status(400).json({ error: 'No quizIds provided' });
+  }
+
+  // Update local store
+  for (const id of quizIds) {
+    const idx = localStore.quizzes.findIndex(q => q.id === id);
+    if (idx >= 0) {
+      localStore.quizzes[idx].categoryId = categoryId || null;
+      localStore.quizzes[idx].subCategoryId = subCategoryId || null;
+      localStore.quizzes[idx].updatedAt = Date.now();
+    }
+  }
+  saveLocalData();
+
+  try {
+    const database = await connectToMongoDB();
+    if (database) {
+      await database.collection('quizzes').updateMany(
+        { id: { $in: quizIds } },
+        { $set: { categoryId: categoryId || null, subCategoryId: subCategoryId || null, updatedAt: Date.now() } }
+      );
+    }
+  } catch (err) {
+    console.warn('Mongo bulk move delayed:', err);
+  }
+
+  res.json({ success: true, count: quizIds.length });
+});
+
+// Reorder quizzes positions
+app.post('/api/quizzes/reorder', async (req, res) => {
+  const { orderedQuizIds } = req.body;
+  if (!Array.isArray(orderedQuizIds) || orderedQuizIds.length === 0) {
+    return res.status(400).json({ error: 'No orderedQuizIds provided' });
+  }
+
+  const quizMap = new Map(localStore.quizzes.map(q => [q.id, q]));
+  const reordered: any[] = [];
+  const assigned = new Set<string>();
+
+  orderedQuizIds.forEach((id, index) => {
+    const q = quizMap.get(id);
+    if (q) {
+      q.order = index;
+      reordered.push(q);
+      assigned.add(id);
+    }
+  });
+
+  // Append any quizzes not in the list
+  for (const q of localStore.quizzes) {
+    if (!assigned.has(q.id)) {
+      reordered.push(q);
+    }
+  }
+
+  localStore.quizzes = reordered;
+  saveLocalData();
+
+  try {
+    const database = await connectToMongoDB();
+    if (database) {
+      const ops = orderedQuizIds.map((id, index) => ({
+        updateOne: {
+          filter: { id },
+          update: { $set: { order: index, updatedAt: Date.now() } }
+        }
+      }));
+      if (ops.length > 0) {
+        await database.collection('quizzes').bulkWrite(ops);
+      }
+    }
+  } catch (err) {
+    console.warn('Mongo reorder delayed:', err);
+  }
+
+  res.json({ success: true, count: orderedQuizIds.length });
 });
 
 app.put('/api/quizzes/:id', async (req, res) => {
@@ -639,7 +689,7 @@ app.delete('/api/quizzes/:id', async (req, res) => {
     const database = await connectToMongoDB();
     if (database) {
       let filter: any = { id };
-      if (ObjectId.isValid(id)) {
+      if (/^[0-9a-fA-F]{24}$/.test(id)) {
         filter = { $or: [{ id }, { _id: new ObjectId(id) }] };
       }
       await database.collection('quizzes').deleteOne(filter);
@@ -649,6 +699,37 @@ app.delete('/api/quizzes/:id', async (req, res) => {
   }
 
   res.json({ success: true });
+});
+
+// Bulk delete quizzes
+app.post('/api/quizzes/bulk-delete', async (req, res) => {
+  const { quizIds } = req.body;
+  if (!Array.isArray(quizIds) || quizIds.length === 0) {
+    return res.status(400).json({ error: 'No quizIds provided' });
+  }
+
+  localStore.quizzes = localStore.quizzes.filter(q => !quizIds.includes(q.id));
+  saveLocalData();
+
+  try {
+    const database = await connectToMongoDB();
+    if (database) {
+      const objectIds = quizIds.filter(id => /^[0-9a-fA-F]{24}$/.test(id)).map(id => new ObjectId(id));
+      const deleteFilter: any = {
+        $or: [
+          { id: { $in: quizIds } }
+        ]
+      };
+      if (objectIds.length > 0) {
+        deleteFilter.$or.push({ _id: { $in: objectIds } });
+      }
+      await database.collection('quizzes').deleteMany(deleteFilter);
+    }
+  } catch (err) {
+    console.warn('Mongo bulk delete error:', err);
+  }
+
+  res.json({ success: true, count: quizIds.length });
 });
 
 // --- REPORTS API ---
@@ -735,17 +816,26 @@ app.get('/api/categories', async (req, res) => {
   try {
     const database = await connectToMongoDB();
     if (database) {
+      // Remove any legacy dummy seeded categories from MongoDB
+      await database.collection('categories').deleteMany({
+        $or: [
+          { id: { $in: ['cat_gk', 'cat_science', 'cat_aptitude', 'cat_exams'] } },
+          { id: { $regex: '^(sub_gk_|sub_sci_|sub_apt_|sub_exam_|cat_178922515)' } }
+        ]
+      }).catch(() => {});
+
       const categories = await database.collection('categories').find({}).toArray();
-      let formatted = categories.map((c: any) => ({
+      const formatted = categories.map((c: any) => ({
         ...c,
         id: c.id || c._id.toString(),
         _id: c._id.toString()
-      }));
-      if (formatted.length === 0) {
-        // Seed default categories into MongoDB
-        await database.collection('categories').insertMany(DEFAULT_STARTER_CATEGORIES.map(c => ({ ...c })));
-        formatted = [...DEFAULT_STARTER_CATEGORIES];
-      }
+      })).filter((c: any) => 
+        !c.id?.startsWith('cat_gk') && !c.id?.startsWith('sub_gk_') && 
+        !c.id?.startsWith('cat_sci') && !c.id?.startsWith('sub_sci_') && 
+        !c.id?.startsWith('cat_apt') && !c.id?.startsWith('sub_apt_') && 
+        !c.id?.startsWith('cat_exam') && !c.id?.startsWith('sub_exam_') &&
+        !c.id?.startsWith('cat_178922515')
+      );
       localStore.categories = formatted;
       saveLocalData();
       return res.json(formatted);
@@ -754,12 +844,16 @@ app.get('/api/categories', async (req, res) => {
     console.warn('Mongo fetch categories fallback to local:', err);
   }
 
-  if (!localStore.categories || localStore.categories.length === 0) {
-    localStore.categories = [...DEFAULT_STARTER_CATEGORIES];
-    saveLocalData();
-  }
-
-  res.json(localStore.categories);
+  const userCats = (localStore.categories || []).filter((c: any) => 
+    !c.id?.startsWith('cat_gk') && !c.id?.startsWith('sub_gk_') && 
+    !c.id?.startsWith('cat_sci') && !c.id?.startsWith('sub_sci_') && 
+    !c.id?.startsWith('cat_apt') && !c.id?.startsWith('sub_apt_') && 
+    !c.id?.startsWith('cat_exam') && !c.id?.startsWith('sub_exam_') &&
+    !c.id?.startsWith('cat_178922515')
+  );
+  localStore.categories = userCats;
+  saveLocalData();
+  res.json(userCats);
 });
 
 app.post('/api/categories', async (req, res) => {
@@ -813,7 +907,7 @@ app.put('/api/categories/:id', async (req, res) => {
     const database = await connectToMongoDB();
     if (database) {
       let filter: any = { id };
-      if (ObjectId.isValid(id)) {
+      if (/^[0-9a-fA-F]{24}$/.test(id)) {
         filter = { $or: [{ id }, { _id: new ObjectId(id) }] };
       }
       await database.collection('categories').updateOne(filter, { $set: updates });
@@ -828,23 +922,51 @@ app.put('/api/categories/:id', async (req, res) => {
 app.delete('/api/categories/:id', async (req, res) => {
   const { id } = req.params;
 
-  localStore.categories = localStore.categories.filter(c => c.id !== id);
+  // Recursively find all descendant sub-categories belonging to this parent folder
+  const getAllDescendants = (parentId: string): string[] => {
+    const children = localStore.categories.filter(c => c.parentId === parentId).map(c => c.id);
+    let descendants = [...children];
+    for (const childId of children) {
+      descendants = descendants.concat(getAllDescendants(childId));
+    }
+    return descendants;
+  };
+
+  const allFolderIds = Array.from(new Set([id, ...getAllDescendants(id)]));
+
+  localStore.categories = localStore.categories.filter(c => !allFolderIds.includes(c.id));
+  localStore.quizzes = localStore.quizzes.filter(q => 
+    (!q.categoryId || !allFolderIds.includes(q.categoryId)) &&
+    (!q.subCategoryId || !allFolderIds.includes(q.subCategoryId))
+  );
   saveLocalData();
 
   try {
     const database = await connectToMongoDB();
     if (database) {
-      let filter: any = { id };
-      if (ObjectId.isValid(id)) {
-        filter = { $or: [{ id }, { _id: new ObjectId(id) }] };
+      const orConditions: any[] = [
+        { id: { $in: allFolderIds } }, 
+        { parentId: { $in: allFolderIds } }
+      ];
+      if (/^[0-9a-fA-F]{24}$/.test(id)) {
+        orConditions.push({ _id: new ObjectId(id) });
       }
-      await database.collection('categories').deleteOne(filter);
+      // Delete categories and all subcategories permanently
+      await database.collection('categories').deleteMany({ $or: orConditions });
+
+      // Delete all quizzes inside deleted folder or any descendant subfolders
+      await database.collection('quizzes').deleteMany({
+        $or: [
+          { categoryId: { $in: allFolderIds } },
+          { subCategoryId: { $in: allFolderIds } }
+        ]
+      });
     }
   } catch (err) {
-    console.warn('Mongo category delete delayed:', err);
+    console.warn('Mongo category delete error:', err);
   }
 
-  res.json({ success: true });
+  res.json({ success: true, deletedFolderIds: allFolderIds });
 });
 
 // --- USERS & LEADERBOARD API ---
@@ -1180,6 +1302,36 @@ app.post('/api/ai/generate-from-prompt', async (req, res) => {
   } catch (err: any) {
     console.error('[AI Route /api/ai/generate-from-prompt error]:', err);
     res.status(500).json({ error: err.message || 'Failed to generate quiz' });
+  }
+});
+
+app.post('/api/ai/translate-question', async (req, res) => {
+  try {
+    const { question, targetLang = 'Hindi' } = req.body;
+    if (!question) {
+      return res.status(400).json({ error: 'Question data is required' });
+    }
+    const customKeys = extractCustomKeys(req);
+    const translatedQuestion = await translateServerQuestion(question, targetLang, customKeys);
+    res.json({ question: translatedQuestion });
+  } catch (err: any) {
+    console.error('[AI Route /api/ai/translate-question error]:', err);
+    res.status(500).json({ error: err.message || 'Failed to translate question' });
+  }
+});
+
+app.post('/api/ai/translate-quiz', async (req, res) => {
+  try {
+    const { questions, targetLang = 'Hindi' } = req.body;
+    if (!questions || !Array.isArray(questions)) {
+      return res.status(400).json({ error: 'Questions array is required' });
+    }
+    const customKeys = extractCustomKeys(req);
+    const translatedQuestions = await translateServerQuizQuestions(questions, targetLang, customKeys);
+    res.json({ questions: translatedQuestions });
+  } catch (err: any) {
+    console.error('[AI Route /api/ai/translate-quiz error]:', err);
+    res.status(500).json({ error: err.message || 'Failed to translate quiz' });
   }
 });
 
