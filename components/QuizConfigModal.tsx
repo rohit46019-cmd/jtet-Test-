@@ -193,7 +193,7 @@ export const QuizConfigModal: React.FC<QuizConfigModalProps> = ({
                   value={positiveMarks}
                   onChange={(e) => setPositiveMarks(parseFloat(e.target.value))}
                   className={`w-full p-2 rounded-lg border font-bold text-[10.5px] outline-none ${
-                    isDarkMode ? 'bg-slate-800 border-slate-750 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
+                    isDarkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
                   }`}
                 >
                   <option value={1}>+1 per Question</option>
@@ -213,7 +213,7 @@ export const QuizConfigModal: React.FC<QuizConfigModalProps> = ({
                   value={negativeMarks}
                   onChange={(e) => setNegativeMarks(parseFloat(e.target.value))}
                   className={`w-full p-2 rounded-lg border font-bold text-[10.5px] outline-none ${
-                    isDarkMode ? 'bg-slate-800 border-slate-750 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
+                    isDarkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
                   }`}
                 >
                   <option value={0}>0 (No Negative)</option>
@@ -278,7 +278,7 @@ export const QuizConfigModal: React.FC<QuizConfigModalProps> = ({
                 className={`w-full p-3 rounded-xl border flex items-center justify-between transition-all ${
                   shuffleQuestions
                     ? 'bg-purple-50/70 dark:bg-purple-950/40 border-purple-500 text-purple-900 dark:text-purple-200 ring-1 ring-purple-500/20'
-                    : isDarkMode ? 'bg-slate-800 border-slate-850 text-slate-400 hover:bg-slate-750' : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                    : isDarkMode ? 'bg-slate-800 border-slate-800 text-slate-400 hover:bg-slate-700' : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
                 }`}
               >
                 <div className="flex items-center gap-2">

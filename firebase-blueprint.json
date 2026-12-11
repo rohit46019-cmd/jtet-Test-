@@ -1,51 +1,109 @@
 {
-  "schemaVersion": "1",
-  "collections": [
-    {
-      "name": "users",
-      "documentId": "uid",
-      "fields": [
-        { "name": "email", "type": "string" },
-        { "name": "role", "type": "string", "description": "'admin' or 'user'" },
-        { "name": "name", "type": "string" },
-        { "name": "totalPoints", "type": "number" },
-        { "name": "questionsAttempted", "type": "number" },
-        { "name": "correctAnswers", "type": "number" },
-        { "name": "lastActiveAt", "type": "number" }
-      ],
-      "access": "Anyone can read users for leaderboard. Users can create/update their own profile."
+  "entities": {
+    "user": {
+      "title": "User",
+      "description": "User account and profile data for authentication and leaderboards",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "user"] },
+        "totalPoints": { "type": "number" },
+        "questionsAttempted": { "type": "number" },
+        "correctAnswers": { "type": "number" },
+        "lastActiveAt": { "type": "number" },
+        "isOnline": { "type": "boolean" }
+      },
+      "required": ["email", "name"]
     },
-    {
-      "name": "categories",
-      "documentId": "auto",
-      "fields": [
-        { "name": "name", "type": "string" },
-        { "name": "createdAt", "type": "timestamp" }
-      ],
-      "access": "Anyone can read. Only admins can create/update/delete."
+    "category": {
+      "title": "Category",
+      "description": "Quiz category classification",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["name"]
     },
-    {
-      "name": "quizzes",
-      "documentId": "auto",
-      "fields": [
-        { "name": "title", "type": "string" },
-        { "name": "categoryId", "type": "string" },
-        { "name": "questions", "type": "array" },
-        { "name": "createdAt", "type": "timestamp" },
-        { "name": "createdBy", "type": "string" }
-      ],
-      "access": "Anyone can read. Only admins can create/update/delete."
+    "quiz": {
+      "title": "Quiz",
+      "description": "Quiz documents containing title, category, and questions",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "questions": { "type": "array" },
+        "createdAt": { "type": "number" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["title", "categoryId"]
     },
-    {
-      "name": "settings",
-      "documentId": "settingId",
-      "fields": [
-        { "name": "positiveMarks", "type": "number" },
-        { "name": "negativeMarks", "type": "number" },
-        { "name": "timePerQuestion", "type": "number" },
-        { "name": "updatedAt", "type": "number" }
-      ],
-      "access": "Anyone can read. Only admins can create/update/delete."
+    "setting": {
+      "title": "Setting",
+      "description": "Global quiz and marking configuration rules",
+      "type": "object",
+      "properties": {
+        "positiveMarks": { "type": "number" },
+        "negativeMarks": { "type": "number" },
+        "timePerQuestion": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      }
+    },
+    "notification": {
+      "title": "Notification",
+      "description": "System or admin broadcast announcements",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "readBy": { "type": "array" }
+      },
+      "required": ["title", "message"]
+    },
+    "report": {
+      "title": "Report",
+      "description": "User-submitted question error or correction reports",
+      "type": "object",
+      "properties": {
+        "quizId": { "type": "string" },
+        "quizTitle": { "type": "string" },
+        "questionId": { "type": "string" },
+        "questionText": { "type": "string" },
+        "reason": { "type": "string" },
+        "timestamp": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["questionId", "reason"]
     }
-  ]
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "user",
+      "description": "User profile collection used for authentication and leaderboard"
+    },
+    "/categories/{categoryId}": {
+      "schema": "category",
+      "description": "Available quiz categories managed by admins"
+    },
+    "/quizzes/{quizId}": {
+      "schema": "quiz",
+      "description": "Saved quizzes and exams"
+    },
+    "/settings/{settingId}": {
+      "schema": "setting",
+      "description": "Global application and quiz settings"
+    },
+    "/notifications/{notificationId}": {
+      "schema": "notification",
+      "description": "Announcements and alerts"
+    },
+    "/reports/{reportId}": {
+      "schema": "report",
+      "description": "Question issue and discrepancy reports"
+    }
+  }
 }

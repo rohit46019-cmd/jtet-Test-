@@ -2,9 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ArrowLeft, CheckCircle2, XCircle, Bookmark, Sparkles, 
-  ChevronLeft, ChevronRight, Check, X, Brain, Grid, RotateCcw, Clock, Search, Filter
+  ChevronLeft, ChevronRight, Check, X, Brain, Grid, RotateCcw, Clock, Search, Filter, Printer, Edit3, Layers, Presentation
 } from 'lucide-react';
 import { Quiz, UserAnswer, Question, formatDuration } from '../types';
+import { FlashcardModal } from './FlashcardModal';
 
 interface TestSolutionsPageProps {
   quiz: Quiz;
@@ -16,6 +17,8 @@ interface TestSolutionsPageProps {
     totalQuestions: number;
   };
   isDarkMode: boolean;
+  isAdmin?: boolean;
+  onEditQuestion?: (questionIndex: number, question: Question) => void;
   onBack: () => void;
   onRetake?: () => void;
   onBookmark: (q: Question) => void;
@@ -25,7 +28,10 @@ interface TestSolutionsPageProps {
 
 const highlightQuestionText = (text: string) => {
   if (!text) return null;
-  const cleanText = text.replace(/\*\*/g, '').replace(/\*/g, '');
+  const cleanText = text
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/\*\*/g, '')
+    .replace(/\*/g, '');
   return <span>{cleanText}</span>;
 };
 
@@ -38,18 +44,52 @@ const FormattedExplanationBox: React.FC<{ text?: string }> = ({ text }) => {
     );
   }
 
-  const blocks = text.split(/\n+/).map(b => b.trim()).filter(Boolean);
+  const cleanedText = text
+    .replace(/\\n/g, '\n')
+    .replace(/(?:\s*\/n\s*|\s*\/N\s*)+/g, '\n\n')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/(?:^|\n)\s*#{1,6}\s*/g, '\n')
+    .replace(/<br\s*\/?>/gi, '\n');
+
+  const blocks = cleanedText.split(/\n+/).map(b => b.trim()).filter(Boolean);
 
   return (
-    <div className="space-y-2 text-[11px] sm:text-xs text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+    <div className="space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
       {blocks.map((block, bIdx) => {
         const isBullet = block.startsWith('•') || block.startsWith('-') || block.startsWith('* ') || /^\d+[\.\)]\s+/.test(block);
         const cleanBlock = isBullet ? block.replace(/^[•\-\*\d\.\)]\s*/, '') : block;
+
+        const lower = cleanBlock.toLowerCase();
+        let cardType: 'correct' | 'trick' | 'trap' | 'note' | 'none' = 'none';
+
+        if (lower.includes('sahi uttar') || lower.includes('correct answer') || lower.includes('🎯') || lower.startsWith('सही')) {
+          cardType = 'correct';
+        } else if (lower.includes('memory trick') || lower.includes('exam tip') || lower.includes('📌') || lower.includes('ट्रिक')) {
+          cardType = 'trick';
+        } else if (lower.includes('option breakdown') || lower.includes('mistake') || lower.includes('distractor') || lower.includes('🚫') || lower.includes('⚠️')) {
+          cardType = 'trap';
+        } else if (lower.includes('core concept') || lower.includes('💡') || lower.includes('व्याख्या') || lower.startsWith('note')) {
+          cardType = 'note';
+        }
+
         const parts = cleanBlock.split(/(\*\*.*?\*\*|\*.*?\*)/g);
 
         return (
-          <div key={bIdx} className={`flex items-start gap-1.5 ${isBullet ? 'pl-2.5 my-1' : 'my-1.5'}`}>
-            {isBullet && <span className="text-blue-500 dark:text-blue-400 font-extrabold text-xs select-none shrink-0">•</span>}
+          <div 
+            key={bIdx} 
+            className={`flex items-start gap-2 p-2.5 rounded-xl border transition-all ${
+              cardType === 'correct'
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-950 dark:text-emerald-100'
+                : cardType === 'trick'
+                ? 'bg-amber-500/10 border-amber-500/20 text-amber-950 dark:text-amber-100'
+                : cardType === 'trap'
+                ? 'bg-rose-500/10 border-rose-500/20 text-rose-950 dark:text-rose-100'
+                : cardType === 'note'
+                ? 'bg-blue-500/10 border-blue-500/20 text-blue-950 dark:text-blue-100'
+                : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200/70 dark:border-slate-800/80 text-slate-800 dark:text-slate-200'
+            }`}
+          >
+            {isBullet && <span className="text-blue-500 dark:text-blue-400 font-black text-xs select-none shrink-0 mt-0.5">•</span>}
             <div className="flex-1 break-words">
               {parts.map((part, pIdx) => {
                 if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
@@ -57,7 +97,7 @@ const FormattedExplanationBox: React.FC<{ text?: string }> = ({ text }) => {
                   return (
                     <strong
                       key={pIdx}
-                      className="font-black text-amber-950 dark:text-amber-100 bg-amber-200/80 dark:bg-amber-900/50 px-1.5 py-0.5 mx-0.5 rounded-md border border-amber-400/50 dark:border-amber-700/50 inline-block shadow-2xs"
+                      className="font-bold text-slate-900 dark:text-white"
                     >
                       {inner}
                     </strong>
@@ -65,7 +105,7 @@ const FormattedExplanationBox: React.FC<{ text?: string }> = ({ text }) => {
                 }
                 if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
                   return (
-                    <em key={pIdx} className="italic text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-1 py-0.5 rounded">
+                    <em key={pIdx} className="italic text-slate-800 dark:text-slate-200">
                       {part.slice(1, -1)}
                     </em>
                   );
@@ -85,6 +125,8 @@ export const TestSolutionsPage: React.FC<TestSolutionsPageProps> = ({
   results,
   score,
   isDarkMode,
+  isAdmin = false,
+  onEditQuestion,
   onBack,
   onRetake,
   onBookmark,
@@ -105,6 +147,102 @@ export const TestSolutionsPage: React.FC<TestSolutionsPageProps> = ({
   const [isReattemptMode, setIsReattemptMode] = useState(false);
   // Map of questionIndex -> user's reattempt chosen option index
   const [reattemptChoices, setReattemptChoices] = useState<Record<number, number>>({});
+
+  // Flashcard Swipe Revision Modal State
+  const [showFlashcardModal, setShowFlashcardModal] = useState(false);
+  const [flashcardFilterMode, setFlashcardFilterMode] = useState<'ALL' | 'WRONG_ONLY'>('ALL');
+
+  const wrongQuestions = quiz.questions.filter((_, idx) => {
+    const ans = results[idx];
+    return ans && ans.selectedOptionIndex !== null && ans.selectedOptionIndex !== undefined && !ans.isCorrect;
+  });
+
+  const handlePrint = () => {
+    const esc = (str: string) =>
+      String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    let htmlContent = `
+      <html>
+        <head>
+          <title>${esc(quiz.title)}</title>
+          <style>
+            body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 24px; color: #111; line-height: 1.5; }
+            h1 { text-align: center; border-bottom: 2px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 24px; font-size: 20px; }
+            .question-box { margin-bottom: 18px; page-break-inside: avoid; border: 1px solid #cbd5e1; padding: 14px; border-radius: 8px; }
+            .question-text { font-weight: 700; margin-bottom: 10px; font-size: 15px; }
+            .options { margin-left: 10px; margin-bottom: 10px; }
+            .option { margin-bottom: 5px; font-size: 13.5px; }
+            .correct-answer { color: #059669; font-weight: 700; margin-bottom: 5px; font-size: 13.5px; }
+            .explanation { background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px; border-radius: 6px; font-size: 13px; margin-top: 8px; }
+            @media print {
+              body { padding: 0; }
+            }
+          </style>
+        </head>
+        <body>
+          <h1>${esc(quiz.title)}</h1>
+    `;
+
+    quiz.questions.forEach((q, idx) => {
+      const isEnglish = Boolean(q.questionEnglish && q.questionHindi);
+      htmlContent += `
+        <div class="question-box">
+          <div class="question-text">Q${idx + 1}. ${esc(q.question)}</div>
+          ${isEnglish ? `<div class="question-text" style="font-weight:normal; font-style:italic;">Q${idx + 1} (En). ${esc(q.questionEnglish || '')}</div>` : ''}
+          <div class="options">
+            ${q.options.map((opt, i) => `<div class="option">${String.fromCharCode(65 + i)}) ${esc(opt)}</div>`).join('')}
+          </div>
+          <div class="correct-answer">Answer: ${String.fromCharCode(65 + q.correctAnswerIndex)}) ${esc(q.options[q.correctAnswerIndex] || '')}</div>
+          ${q.explanation ? `<div class="explanation"><strong>Explanation:</strong> ${esc(q.explanation)}</div>` : ''}
+        </div>
+      `;
+    });
+
+    htmlContent += `
+        </body>
+      </html>
+    `;
+
+    try {
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(iframe);
+
+      const doc = iframe.contentWindow?.document;
+      if (!doc || !iframe.contentWindow) {
+        iframe.remove();
+        window.print();
+        return;
+      }
+
+      doc.open();
+      doc.write(htmlContent);
+      doc.close();
+
+      setTimeout(() => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch {
+          window.print();
+        }
+        setTimeout(() => {
+          iframe.remove();
+        }, 60000);
+      }, 200);
+    } catch {
+      window.print();
+    }
+  };
 
   const questionItems = quiz.questions.map((q, idx) => {
     const userAnswer = results.find(a => 
@@ -295,6 +433,20 @@ export const TestSolutionsPage: React.FC<TestSolutionsPageProps> = ({
         >
           Saved ({savedIds.size})
         </button>
+
+        {wrongQuestions.length > 0 && (
+          <button
+            onClick={() => {
+              setFlashcardFilterMode('WRONG_ONLY');
+              setShowFlashcardModal(true);
+            }}
+            className="px-2.5 py-1 rounded-lg shrink-0 transition-all bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-extrabold flex items-center gap-1 shadow-xs active:scale-95 ml-auto"
+            title="Revise incorrect questions as interactive flashcards"
+          >
+            <Layers size={11} className="text-amber-300" />
+            <span>Revise Mistakes ({wrongQuestions.length})</span>
+          </button>
+        )}
       </div>
 
       {/* Question Grid */}
@@ -384,12 +536,42 @@ export const TestSolutionsPage: React.FC<TestSolutionsPageProps> = ({
 
           {/* Question Navigator Trigger */}
           <button
+            onClick={handlePrint}
+            className="px-2.5 py-1.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl font-extrabold text-[10px] uppercase tracking-wider flex items-center gap-1 transition-all shadow-xs active:scale-95 shrink-0"
+            title="Export to PDF"
+          >
+            <Printer size={13} /> <span className="hidden sm:inline">Export PDF</span>
+          </button>
+          <button
+            onClick={() => {
+              const event = new CustomEvent('open-ppt-export');
+              window.dispatchEvent(event);
+            }}
+            className="px-2.5 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 rounded-xl font-extrabold text-[10px] uppercase tracking-wider flex items-center gap-1 transition-all border border-amber-500/30 shadow-xs active:scale-95 shrink-0"
+            title="Export to PowerPoint Presentation (10 styles)"
+          >
+            <Presentation size={13} /> <span className="hidden sm:inline">Export PPT</span>
+          </button>
+          <button
             onClick={() => setShowPalette(true)}
             className="flex items-center gap-1 px-2.5 py-1.5 bg-blue-500/15 hover:bg-blue-500/25 text-blue-400 rounded-xl font-extrabold text-[10px] uppercase tracking-wider transition-all border border-blue-500/30 shadow-xs active:scale-95 shrink-0"
             title="Open Question Navigator Grid"
           >
             <Grid size={13} />
             <span>Q {currentQuestionIndex + 1} / {quiz.questions.length}</span>
+          </button>
+
+          {/* Flashcard Revision Trigger */}
+          <button
+            onClick={() => {
+              setFlashcardFilterMode('ALL');
+              setShowFlashcardModal(true);
+            }}
+            className="px-2.5 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl font-extrabold text-[10px] uppercase tracking-wider flex items-center gap-1.5 transition-all shadow-sm active:scale-95 shrink-0"
+            title="Revise questions in interactive Flashcard swipe mode"
+          >
+            <Layers size={13} className="text-amber-300" />
+            <span className="hidden sm:inline">Flashcards</span>
           </button>
         </div>
 
@@ -431,6 +613,19 @@ export const TestSolutionsPage: React.FC<TestSolutionsPageProps> = ({
                 </span>
               )}
             </>
+          )}
+
+          {/* Admin Edit Question Button */}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => onEditQuestion?.(currentQuestionIndex, currentQuestion)}
+              className="px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/40 hover:bg-amber-500/30 text-[10px] font-black uppercase tracking-wider flex items-center gap-1 transition-all"
+              title="Admin: Edit this question, options & explanation"
+            >
+              <Edit3 size={12} />
+              <span>Edit Question</span>
+            </button>
           )}
 
           {/* Bookmark Button */}
@@ -669,6 +864,21 @@ export const TestSolutionsPage: React.FC<TestSolutionsPageProps> = ({
           <span className="hidden sm:inline">Next</span> <ChevronRight size={15} />
         </button>
       </div>
+
+      {/* Interactive Flashcard Swipe Revision Modal */}
+      {showFlashcardModal && (
+        <FlashcardModal
+          isOpen={showFlashcardModal}
+          onClose={() => setShowFlashcardModal(false)}
+          title={flashcardFilterMode === 'WRONG_ONLY' ? "Revise Mistakes" : "Flashcard Revision"}
+          subtitle={flashcardFilterMode === 'WRONG_ONLY' ? `${wrongQuestions.length} Incorrect Questions • ${quiz.title}` : quiz.title}
+          questions={flashcardFilterMode === 'WRONG_ONLY' ? (wrongQuestions.length > 0 ? wrongQuestions : quiz.questions) : quiz.questions}
+          savedIds={savedIds}
+          onBookmark={(q) => onBookmark(q)}
+          onAiExplain={(q) => onExplain(q, q.correctAnswerIndex)}
+          isDarkMode={isDarkMode}
+        />
+      )}
 
     </div>
   );

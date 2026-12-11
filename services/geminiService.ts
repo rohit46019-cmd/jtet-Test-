@@ -1,14 +1,14 @@
-import { Quiz, Question } from "../types";
+import { Quiz, Question, LectureSlideDeck } from "../types";
 import { GoogleGenAI, Type } from "@google/genai";
+import { getEngineUniqueQuestions, normalizeQuestionKey } from "./uniqueQuestionEngine";
+import { parsePromptInstructions } from "./promptParser";
 
-export const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+export const PRIMARY_MODEL = 'gemini-3.8-flash';
 export const GEMINI_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
   'gemini-3.1-flash-lite',
-  'gemini-flash-latest'
+  'gemini-3.1-pro-preview'
 ];
 
 export interface KeyVerificationResult {
@@ -188,13 +188,72 @@ export interface AuditFixResult {
   }>;
 }
 
+export function normalizeQuestionCorrectIndex(question: Partial<Question> & Record<string, any>): number {
+  const opts = Array.isArray(question.options) ? question.options : [];
+  const optsHi = Array.isArray(question.optionsHindi) ? question.optionsHindi : [];
+  const optsEn = Array.isArray(question.optionsEnglish) ? question.optionsEnglish : [];
+  const maxLen = Math.max(opts.length, optsHi.length, optsEn.length, 4);
+
+  // 1. Direct number check
+  if (typeof question.correctAnswerIndex === 'number' && !isNaN(question.correctAnswerIndex)) {
+    if (question.correctAnswerIndex >= 0 && question.correctAnswerIndex < maxLen) {
+      return question.correctAnswerIndex;
+    }
+    // Check if 1-indexed (e.g., 1..4 when maxLen is 4)
+    if (question.correctAnswerIndex >= 1 && question.correctAnswerIndex <= maxLen) {
+      return question.correctAnswerIndex - 1;
+    }
+  }
+
+  // 2. String numeric check on correctAnswerIndex
+  const rawIdxStr = String(question.correctAnswerIndex ?? '').trim();
+  if (/^[0-3]$/.test(rawIdxStr)) {
+    const parsed = parseInt(rawIdxStr, 10);
+    if (parsed >= 0 && parsed < maxLen) return parsed;
+  }
+  if (/^[1-4]$/.test(rawIdxStr) && (rawIdxStr === String(maxLen) || rawIdxStr === '4')) {
+    return parseInt(rawIdxStr, 10) - 1;
+  }
+
+  // 3. Check alternative fields: correctAnswer, answer, correct_answer, correctOption, correct_option
+  const altKey = question.correctAnswer ?? question.answer ?? question.correct_answer ?? question.correctOption ?? question.correct_option;
+  if (typeof altKey === 'number' && !isNaN(altKey)) {
+    if (altKey >= 0 && altKey < maxLen) return altKey;
+    if (altKey >= 1 && altKey <= maxLen) return altKey - 1;
+  }
+
+  if (typeof altKey === 'string') {
+    const trimmed = altKey.trim();
+    if (/^[0-3]$/.test(trimmed)) {
+      return parseInt(trimmed, 10);
+    }
+    if (/^[1-4]$/.test(trimmed)) {
+      return parseInt(trimmed, 10) - 1;
+    }
+    // Option A, Option B, etc.
+    const letterMatch = trimmed.match(/^(?:option\s*)?([a-dA-D])(?:\b|\.|\))/i);
+    if (letterMatch) {
+      const idx = letterMatch[1].toUpperCase().charCodeAt(0) - 65;
+      if (idx >= 0 && idx < maxLen) return idx;
+    }
+    // Check match against option strings
+    const allOptLists = [opts, optsHi, optsEn];
+    for (const optList of allOptLists) {
+      if (Array.isArray(optList)) {
+        const found = optList.findIndex(o => typeof o === 'string' && o.trim().toLowerCase() === trimmed.toLowerCase());
+        if (found !== -1) return found;
+      }
+    }
+  }
+
+  return 0;
+}
+
 export function randomizeQuestionOptions(question: Question): Question {
   const originalOptions = [...(question.options || [])];
   if (originalOptions.length <= 1) return question;
 
-  const originalCorrectIndex = typeof question.correctAnswerIndex === 'number' && question.correctAnswerIndex >= 0 && question.correctAnswerIndex < originalOptions.length
-    ? question.correctAnswerIndex
-    : 0;
+  const originalCorrectIndex = normalizeQuestionCorrectIndex(question);
 
   const indices = originalOptions.map((_, i) => i);
   for (let i = indices.length - 1; i > 0; i--) {
@@ -222,322 +281,21 @@ export function randomizeQuestionOptions(question: Question): Question {
   };
 }
 
-function getOfflineFallbackQuestions(prompt: string, count: number = 6): Question[] {
-  const pLower = (prompt || '').toLowerCase();
-  
-  let domainBank: Array<{ qEn: string; qHi: string; optsEn: string[]; optsHi: string[]; correct: number; expEn: string; expHi: string }> = [];
-
-  const isVocab = /vocab|vocabulary|synonym|antonym|idiom|phrase|one word|spelling|shabdawali|word power|eng vocab|english vocab/i.test(pLower);
-  const isGrammar = /grammar|tense|preposition|verb|voice|narration|error/i.test(pLower);
-  const isQuant = /math|quant|arithmetic|percentage|profit|ratio|algebra|geometry|speed|time|number/i.test(pLower);
-  const isReasoning = /reasoning|logic|series|syllogism|coding|analogy|puzzle/i.test(pLower);
-
-  if (isVocab) {
-    domainBank = [
-      {
-        qEn: `What is the most appropriate SYNONYM of the word "DILIGENT"?`,
-        qHi: `शब्द "DILIGENT" का सबसे उपयुक्त समानार्थी (Synonym) शब्द क्या है?`,
-        optsEn: [`Hardworking / Industrious`, `Lethargic / Lazy`, `Hostile`, `Proud / Arrogant`],
-        optsHi: [`मेहनती / परिश्रमी (Hardworking)`, `आलसी / सुस्त (Lazy)`, `शत्रुतापूर्ण (Hostile)`, `घमंडी (Arrogant)`],
-        correct: 0,
-        expEn: `**Diligent** means showing steady, earnest, and energetic effort in completing tasks. Synonyms include industrious, assiduous, and hardworking.`,
-        expHi: `**Diligent** का अर्थ परिश्रमी या मेहनती होता है। इसका समानार्थी शब्द Industrious या Hardworking है।`
-      },
-      {
-        qEn: `Select the most appropriate ANTONYM of the word "EPHEMERAL":`,
-        qHi: `शब्द "EPHEMERAL" का सबसे उपयुक्त विलोम शब्द (Antonym) चुनिए:`,
-        optsEn: [`Eternal / Permanent`, `Transient`, `Fleeting`, `Momentary`],
-        optsHi: [`शाश्वत / स्थायी (Eternal)`, `अस्थायी (Transient)`, `क्षणिक (Fleeting)`, `क्षणभंगुर (Momentary)`],
-        correct: 0,
-        expEn: `**Ephemeral** refers to something that lasts for a very short duration. Its antonym is eternal, perpetual, or permanent.`,
-        expHi: `**Ephemeral** का अर्थ क्षणिक या अल्पकालिक होता है। इसका विलोम Eternal (शाश्वत/स्थायी) है।`
-      },
-      {
-        qEn: `What is the meaning of the idiom: "To break the ice"?`,
-        qHi: `मुहावरे "To break the ice" का सही अर्थ क्या है?`,
-        optsEn: [
-          `To initiate conversation and relieve social awkwardness`,
-          `To physically crush winter ice blocks`,
-          `To start a heated conflict among friends`,
-          `To cancel an existing agreement abruptly`
-        ],
-        optsHi: [
-          `बातचीत शुरू कर झिझक या संकोच को समाप्त करना`,
-          `बर्फ की सिल्लियों को तोड़ना`,
-          `मित्रों के बीच विवाद शुरू करना`,
-          `किसी समझौते को अचानक रद्द करना`
-        ],
-        correct: 0,
-        expEn: `**To break the ice** means to do or say something that relieves tension and makes people feel comfortable in an unfamiliar setting.`,
-        expHi: `**To break the ice** का अर्थ पहली बार बातचीत शुरू करके झिझक या चुप्पी को तोड़ना होता है।`
-      },
-      {
-        qEn: `Choose the correct ONE-WORD substitution for: "A person who looks at the bright and positive side of things":`,
-        qHi: `दिए गए वाक्यांश के लिए एक शब्द चुनें: "वह व्यक्ति जो हर स्थिति में आशावादी व सकारात्मक दृष्टिकोण रखता है":`,
-        optsEn: [`Optimist`, `Pessimist`, `Altruist`, `Philanthropist`],
-        optsHi: [`आशावादी (Optimist)`, `निराशावादी (Pessimist)`, `परोपकारी (Altruist)`, `मानव प्रेमी (Philanthropist)`],
-        correct: 0,
-        expEn: `An **Optimist** is a person who always expects positive results. A pessimist looks at the negative side.`,
-        expHi: `सकारात्मक व उज्ज्वल पक्ष देखने वाले को **Optimist (आशावादी)** कहा जाता है।`
-      },
-      {
-        qEn: `Select the INCORRECTLY spelled word from the following:`,
-        qHi: `निम्नलिखित में से अशुद्ध वर्तनी (Incorrect spelling) वाला शब्द चुनिए:`,
-        optsEn: [`Accomodation`, `Embarrassment`, `Meticulous`, `Conscientious`],
-        optsHi: [`Accomodation (अशुद्ध: सही Accommodation)`, `Embarrassment`, `Meticulous`, `Conscientious`],
-        correct: 0,
-        expEn: `The correct spelling is **Accommodation** (double 'c' and double 'm').`,
-        expHi: `शुद्ध वर्तनी **Accommodation** होती है (दो 'c' और दो 'm')।`
-      },
-      {
-        qEn: `What is the most appropriate SYNONYM of the word "BENEVOLENT"?`,
-        qHi: `शब्द "BENEVOLENT" का सबसे उपयुक्त समानार्थी शब्द (Synonym) क्या है?`,
-        optsEn: [`Generous and Kind-hearted`, `Cruel and Tyrannical`, `Avaricious / Greedy`, `Insensitive`],
-        optsHi: [`दयालु और उदार (Generous)`, `निर्दयी और अत्याचारी`, `लालची / लोभी`, `संवेदनहीन`],
-        correct: 0,
-        expEn: `**Benevolent** describes a person who is well-meaning, generous, and charitable.`,
-        expHi: `**Benevolent** का अर्थ उदार, दयालु और परोपकारी होता है।`
-      },
-      {
-        qEn: `Select the most appropriate ANTONYM of the word "CANDID":`,
-        qHi: `शब्द "CANDID" का सबसे उपयुक्त विलोम शब्द (Antonym) चुनिए:`,
-        optsEn: [`Deceitful / Secretive`, `Frank`, `Outspoken`, `Straightforward`],
-        optsHi: [`कपटी / धूर्त / गुप्त (Deceitful)`, `स्पष्टवादी (Frank)`, `मुखर (Outspoken)`, `सीधा-सादा (Straightforward)`],
-        correct: 0,
-        expEn: `**Candid** means completely truthful, straightforward, and frank. Its antonym is deceptive, secretive, or guarded.`,
-        expHi: `**Candid** का अर्थ निष्कपट और स्पष्टवादी होता है। इसका विलोम Deceitful (कपटी/गुप्त) है।`
-      },
-      {
-        qEn: `What is the meaning of the idiom: "Burn the midnight oil"?`,
-        qHi: `मुहावरे "Burn the midnight oil" का सही अर्थ क्या है?`,
-        optsEn: [
-          `To work or study late into the night with diligence`,
-          `To waste kerosene or electricity unnecessarily`,
-          `To suffer financial losses through carelessness`,
-          `To sleep excessively during the day`
-        ],
-        optsHi: [
-          `देर रात तक कड़ी मेहनत या पढ़ाई करना (दिन-रात एक करना)`,
-          `तेल या बिजली की फिजूलखर्ची करना`,
-          `लापरवाही से वित्तीय नुकसान उठाना`,
-          `दिन में अत्यधिक सोना`
-        ],
-        correct: 0,
-        expEn: `**Burn the midnight oil** refers to working, writing, or studying till late night.`,
-        expHi: `**Burn the midnight oil** का अर्थ देर रात तक कठिन परिश्रम अथवा अध्ययन करना होता है।`
-      },
-      {
-        qEn: `Choose the correct ONE-WORD substitution for: "Something that cannot be heard":`,
-        qHi: `दिए गए वाक्यांश के लिए एक शब्द चुनें: "वह ध्वनि जिसे सुना न जा सके":`,
-        optsEn: [`Inaudible`, `Audible`, `Invisible`, `Imperceptible`],
-        optsHi: [`अश्रव्य (Inaudible)`, `श्रव्य (Audible)`, `अदृश्य (Invisible)`, `अगोचर (Imperceptible)`],
-        correct: 0,
-        expEn: `Sound that is impossible to hear is termed **inaudible**. Its opposite is audible.`,
-        expHi: `जो ध्वनि सुनाई न दे, उसे **Inaudible (अश्रव्य)** कहते हैं।`
-      },
-      {
-        qEn: `Select the most appropriate SYNONYM of the word "PRAGMATIC":`,
-        qHi: `शब्द "PRAGMATIC" का सबसे उपयुक्त समानार्थी शब्द (Synonym) क्या है?`,
-        optsEn: [`Practical and Realistic`, `Visionary and Idealistic`, `Superstitious`, `Theoretical`],
-        optsHi: [`व्यावहारिक और यथार्थवादी (Practical)`, `काल्पनिक / आदर्शवादी`, `अंधविश्वासी`, `सैद्धांतिक`],
-        correct: 0,
-        expEn: `**Pragmatic** means solving problems in a realistic, sensible way based on practical conditions rather than theoretical ideas.`,
-        expHi: `**Pragmatic** का अर्थ व्यावहारिक या यथार्थवादी दृष्टिकोण रखना होता है।`
-      },
-      {
-        qEn: `Select the most appropriate ANTONYM of the word "METICULOUS":`,
-        qHi: `शब्द "METICULOUS" का सबसे उपयुक्त विलोम शब्द (Antonym) चुनिए:`,
-        optsEn: [`Careless / Sloppy`, `Thorough / Precise`, `Painstaking`, `Fastidious`],
-        optsHi: [`लापरवाह / असावधान (Careless)`, `सटीक व गहन (Precise)`, `श्रमसाध्य (Painstaking)`, `अतिसावधान (Fastidious)`],
-        correct: 0,
-        expEn: `**Meticulous** means showing extreme attention to details. Its opposite is careless or negligent.`,
-        expHi: `**Meticulous** का अर्थ अत्यंत सूक्ष्म व सावधान होना होता है। इसका विलोम Careless (लापरवाह) है।`
-      },
-      {
-        qEn: `What is the meaning of the idiom: "Bite the bullet"?`,
-        qHi: `मुहावरे "Bite the bullet" का सही अर्थ क्या है?`,
-        optsEn: [
-          `To face a difficult, inevitable situation with courage`,
-          `To attack someone with firearms`,
-          `To show cowardice under pressure`,
-          `To waste time on trivial arguments`
-        ],
-        optsHi: [
-          `कठिन या अप्रिय परिस्थिति का साहसपूर्वक सामना करना`,
-          `किसी पर गोली चलाना`,
-          `दबाव में कायरता दिखाना`,
-          `व्यर्थ के विवादों में समय नष्ट करना`
-        ],
-        correct: 0,
-        expEn: `**Bite the bullet** means to endure an unavoidable painful or difficult situation with determination.`,
-        expHi: `**Bite the bullet** का अर्थ किसी अपरिहार्य कठिन परिस्थिति को हिम्मत से स्वीकार करना होता है।`
-      }
-    ];
-  } else if (isGrammar) {
-    domainBank = [
-      {
-        qEn: `Identify the correct preposition: "He is senior _____ me in service."`,
-        qHi: `रिक्त स्थान के लिए सही Preposition चुनिए: "He is senior _____ me in service."`,
-        optsEn: [`to`, `than`, `from`, `over`],
-        optsHi: [`to`, `than`, `from`, `over`],
-        correct: 0,
-        expEn: `Adjectives ending in '-ior' (senior, junior, prior, superior, inferior) are always followed by the preposition **to**, not 'than'.`,
-        expHi: `Senior, Junior, Superior, Inferior जैसे शब्दों के बाद Preposition 'to' आता है, 'than' नहीं।`
-      },
-      {
-        qEn: `Choose the grammatically correct sentence:`,
-        qHi: `व्याकरण की दृष्टि से शुद्ध वाक्य चुनिए:`,
-        optsEn: [
-          `Neither of the two candidates is qualified for the post.`,
-          `Neither of the two candidates are qualified for the post.`,
-          `Neither of the two candidates have qualified for the post.`,
-          `Neither candidate were qualified for the post.`
-        ],
-        optsHi: [
-          `Neither of the two candidates is qualified for the post.`,
-          `Neither of the two candidates are qualified for the post.`,
-          `Neither of the two candidates have qualified for the post.`,
-          `Neither candidate were qualified for the post.`
-        ],
-        correct: 0,
-        expEn: `'Neither of' takes a singular verb ('is'), because it refers to not one and not the other individually.`,
-        expHi: `'Neither of' के साथ हमेशा Singular Verb (is/was) का प्रयोग किया जाता है।`
-      },
-      {
-        qEn: `Fill in the blank with the correct tense: "If he _____ hard, he will crack the examination."`,
-        qHi: `सही काल (Tense) से रिक्त स्थान भरिए: "If he _____ hard, he will crack the examination."`,
-        optsEn: [`works`, `worked`, `will work`, `would work`],
-        optsHi: [`works`, `worked`, `will work`, `would work`],
-        correct: 0,
-        expEn: `In First Conditional sentences: If + Simple Present (works), Subject + will + Base Verb (will crack).`,
-        expHi: `First Conditional वाक्य में If क्लॉज में Simple Present Tense (works) आता है।`
-      },
-      {
-        qEn: `Spot the error: "One of the student (A) / was absent (B) / from the lecture (C) / No error (D)"`,
-        qHi: `त्रुटि पहचानिए: "One of the student (A) / was absent (B) / from the lecture (C) / No error (D)"`,
-        optsEn: [`Part A (should be 'students')`, `Part B`, `Part C`, `Part D (No error)`],
-        optsHi: [`Part A (student की जगह students होना चाहिए)`, `Part B`, `Part C`, `Part D`],
-        correct: 0,
-        expEn: `'One of the' is always followed by a PLURAL noun (students) and a SINGULAR verb (was).`,
-        expHi: `'One of the' के बाद हमेशा Plural Noun (students) आता है।`
-      }
-    ];
-  } else if (isQuant) {
-    domainBank = [
-      {
-        qEn: `If the price of sugar increases by 25%, by what percentage must consumption be reduced to keep expenditure constant?`,
-        qHi: `यदि चीनी के मूल्य में 25% की वृद्धि होती है, तो खर्च समान रखने के लिए खपत में कितने प्रतिशत की कमी करनी होगी?`,
-        optsEn: [`20%`, `25%`, `16.67%`, `15%`],
-        optsHi: [`20%`, `25%`, `16.67%`, `15%`],
-        correct: 0,
-        expEn: `Reduction = [r / (100 + r)] × 100 = [25 / 125] × 100 = 20%.`,
-        expHi: `खपत में कमी = [R / (100 + R)] × 100 = [25 / 125] × 100 = 20%.`
-      },
-      {
-        qEn: `A train traveling at 72 km/h crosses a 200 m long platform in 25 seconds. What is the length of the train?`,
-        qHi: `72 किमी/घंटा की गति से चल रही एक ट्रेन 200 मीटर लंबे प्लेटफॉर्म को 25 सेकंड में पार करती है। ट्रेन की लंबाई क्या है?`,
-        optsEn: [`300 m`, `250 m`, `200 m`, `350 m`],
-        optsHi: [`300 मीटर`, `250 मीटर`, `200 मीटर`, `350 मीटर`],
-        correct: 0,
-        expEn: `Speed = 72 × (5/18) = 20 m/s. Total distance = Speed × Time = 20 × 25 = 500 m. Train length = 500 - 200 = 300 m.`,
-        expHi: `गति = 72 × 5/18 = 20 मी/से। कुल दूरी = 20 × 25 = 500 मीटर। ट्रेन की लंबाई = 500 - 200 = 300 मीटर।`
-      }
-    ];
-  } else if (isReasoning) {
-    domainBank = [
-      {
-        qEn: `Find the next number in the series: 3, 7, 15, 31, 63, ?`,
-        qHi: `श्रृंखला में अगली संख्या ज्ञात कीजिए: 3, 7, 15, 31, 63, ?`,
-        optsEn: [`127`, `126`, `124`, `129`],
-        optsHi: [`127`, `126`, `124`, `129`],
-        correct: 0,
-        expEn: `Pattern: (3×2)+1=7, (7×2)+1=15, (15×2)+1=31, (31×2)+1=63, (63×2)+1=127.`,
-        expHi: `पैटर्न: (संख्या × 2) + 1. अतः (63 × 2) + 1 = 127.`
-      }
-    ];
-  }
-
-  // Universal fallback for general topics: 6 non-repeating questions without (Q1/Q2) suffix
-  if (domainBank.length === 0) {
-    domainBank = [
-      {
-        qEn: `What is the foundational conceptual basis when evaluating "${prompt}"?`,
-        qHi: `"${prompt}" के अध्ययन में मुख्य वैचारिक आधार क्या है?`,
-        optsEn: [
-          `Standard syllabus definitions and verified empirical principles`,
-          `Unsubstantiated assumptions and random intuition`,
-          `Complete elimination of structured criteria`,
-          `Obsolete anecdotal references`
-        ],
-        optsHi: [
-          `मानक पाठ्यक्रम परिभाषाएँ और प्रमाणित सिद्धांत`,
-          `अस्पष्ट अनुमान और यादृच्छिक अंतर्ज्ञान`,
-          `संरचित मानदंडों का पूर्ण उन्मूलन`,
-          `अप्रमाणित पुरानी कहानियाँ`
-        ],
-        correct: 0,
-        expEn: `Systematic preparation in ${prompt} requires mastering core factual definitions and verified laws.`,
-        expHi: `"${prompt}" की ठोस तैयारी के लिए मूल अवधारणाओं और प्रमाणित सिद्धांतों का अध्ययन आवश्यक है।`
-      },
-      {
-        qEn: `Which diagnostic method provides the most reliable evaluation of "${prompt}"?`,
-        qHi: `"${prompt}" के सटीक मूल्यांकन हेतु कौन सी विधि सर्वाधिक उपयुक्त है?`,
-        optsEn: [
-          `Structured objective assessment and milestone tracking`,
-          `Uncalibrated guessing without performance metrics`,
-          `Avoiding periodic review completely`,
-          `Relying on uncontrolled hearsay`
-        ],
-        optsHi: [
-          `संरचित वस्तुनिष्ठ परीक्षण और मील का पत्थर ट्रैकिंग`,
-          `बिना मानक के मनमाना अनुमान लगाना`,
-          `समीक्षा और अभ्यास से पूरी तरह बचना`,
-          `अफवाहों पर निर्भर रहना`
-        ],
-        correct: 0,
-        expEn: `Objective testing ensures repeatable, accurate feedback on understanding ${prompt}.`,
-        expHi: `वस्तुनिष्ठ परीक्षण से "${prompt}" की तैयारी का सटीक और निष्पक्ष आकलन होता है।`
-      },
-      {
-        qEn: `In competitive applications of "${prompt}", which factor leads to consistent high scores?`,
-        qHi: `"${prompt}" में प्रतियोगी परीक्षा में निरंतर उच्च अंक प्राप्त करने के लिए क्या आवश्यक है?`,
-        optsEn: [
-          `Rigorous question practice paired with analytical error correction`,
-          `Rote memorization without understanding concepts`,
-          `Ignoring recurring exam patterns and question traps`,
-          `Infrequent study with long unstructured gaps`
-        ],
-        optsHi: [
-          `सघन प्रश्न अभ्यास और त्रुटि विश्लेषण`,
-          `बिना समझे केवल रटना`,
-          `बार-बार पूछे जाने वाले पैटर्न को अनदेखा करना`,
-          `अनियमित और बिखरी हुई पढ़ाई`
-        ],
-        correct: 0,
-        expEn: `Regular problem practice combined with active error rectification builds competitive mastery in ${prompt}.`,
-        expHi: `नियमित अभ्यास और गलतियों का सुधार "${prompt}" में सफलता दिलाता है।`
-      }
-    ];
-  }
-
-  const questions: Question[] = [];
-  const totalAvailable = domainBank.length;
-  for (let i = 0; i < count; i++) {
-    const template = domainBank[i % totalAvailable];
-    questions.push({
-      id: crypto.randomUUID(),
-      question: template.qEn,
-      options: [...template.optsEn],
-      correctAnswerIndex: template.correct,
-      explanation: `**🎯 Core Concept:** ${template.expEn}\n\n**✅ Why Correct:** Option ${String.fromCharCode(65 + template.correct)} directly aligns with established standards for ${prompt}.\n\n**📌 Exam Tip:** Consistently revise key definitions and formula patterns.`,
-      questionHindi: template.qHi,
-      optionsHindi: [...template.optsHi],
-      explanationHindi: `**🎯 मुख्य अवधारणा:** ${template.expHi}\n\n**✅ सही उत्तर क्यों है:** विकल्प ${String.fromCharCode(65 + template.correct)} पाठ्यक्रम के अनुसार सही है।\n\n**📌 परीक्षा उपयोगी टिप्स:** "${prompt}" के मुख्य नियमों का अभ्यास करें।`,
-      questionEnglish: template.qEn,
-      optionsEnglish: [...template.optsEn],
-      explanationEnglish: template.expEn
-    });
-  }
+function getOfflineFallbackQuestions(prompt: string, count: number = 6, history: string[] = []): Question[] {
+  const generated = getEngineUniqueQuestions(prompt, count, history);
+  const questions: Question[] = generated.map(q => ({
+    id: q.id || crypto.randomUUID(),
+    question: q.question,
+    options: [...q.options],
+    correctAnswerIndex: q.correctAnswerIndex,
+    explanation: q.explanation,
+    questionHindi: q.questionHindi,
+    optionsHindi: q.optionsHindi ? [...q.optionsHindi] : undefined,
+    explanationHindi: q.explanationHindi,
+    questionEnglish: q.questionEnglish,
+    optionsEnglish: q.optionsEnglish ? [...q.optionsEnglish] : undefined,
+    explanationEnglish: q.explanationEnglish
+  }));
   return questions.map(randomizeQuestionOptions);
 }
 export async function generateBatchQuestions(
@@ -547,6 +305,7 @@ export async function generateBatchQuestions(
   language: string = 'English',
   difficulty: 'easy' | 'medium' | 'hard' = 'medium'
 ): Promise<Question[]> {
+  const historyKeys = new Set(history.map(normalizeQuestionKey).filter(Boolean));
   let backendError = '';
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -560,7 +319,22 @@ export async function generateBatchQuestions(
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.questions) && data.questions.length > 0) {
-          return data.questions;
+          const seen = new Set<string>();
+          const uniqueBatch: Question[] = [];
+          for (const q of data.questions) {
+            const k = normalizeQuestionKey(q.question);
+            if (!k || historyKeys.has(k) || seen.has(k)) continue;
+            seen.add(k);
+            uniqueBatch.push(q);
+          }
+          if (uniqueBatch.length >= count) {
+            return uniqueBatch.slice(0, count);
+          }
+          // If fewer unique questions, fill the rest with unique fallback questions
+          const needed = count - uniqueBatch.length;
+          const combinedHist = [...history, ...uniqueBatch.map(q => q.question)];
+          const fill = getOfflineFallbackQuestions(prompt, needed, combinedHist);
+          return [...uniqueBatch, ...fill];
         }
       } else {
         try {
@@ -586,24 +360,37 @@ export async function generateBatchQuestions(
       for (const model of GEMINI_MODELS) {
         try {
           const historyNote = history.length > 0
-            ? `Avoid repeating these previous questions:\n${history.slice(-20).map(h => `- ${h}`).join('\n')}`
+            ? `Avoid repeating these previous questions:\n${history.slice(-30).map(h => `- ${h}`).join('\n')}`
             : '';
 
+          const parsedInstruction = parsePromptInstructions(prompt);
           const response = await ai.models.generateContent({
             model,
-            contents: `You are an elite competitive examination paper setter.
-Generate exactly ${count} distinct, high-quality, exam-grade Multiple Choice Questions (MCQs) for the topic: "${prompt}".
-Target Language: ${language}
-Difficulty Level: ${difficulty}
+            contents: `You are an elite competitive examination paper setter (UPSC, SSC CGL/CHSL, Railways, Teaching CTET/JTET, State PSC).
+
+EXAM SPECIFICATIONS & INSTRUCTIONS:
+- User Prompt Instructions: "${prompt}"
+- Academic Subject: "${parsedInstruction.subject}"
+- Pure Academic Topic: "${parsedInstruction.cleanTopic}"
+- Target Exam: "${parsedInstruction.targetExams.join(', ') || 'Competitive Exams (SSC CGL / Teaching / State PSC)'}"
+- Question Style: "${parsedInstruction.isPyq ? 'Authentic Previous Year Questions (PYQs) pattern' : 'Standard exam questions'}"
+- Target Language: ${language}
+- Difficulty Level: ${difficulty}
 
 ${historyNote}
 
-CRITICAL RULES:
-1. Each question must have EXACTLY 4 plausible options.
-2. Provide a 0-indexed 'correctAnswerIndex' (0, 1, 2, or 3).
-3. SYSTEMATIC EXPLANATION (NO STORY/ESSAY): Never write a single long paragraph. Separate explanation into logical sections using EMPTY LINES (\n\n), bullet points (•), and bold keywords for highlighting.
-4. HIGHLIGHTING IN EXPLANATION: Wrap 1-3 key terms/concepts in the explanation with **bold** Markdown.
-5. Structure format:
+CRITICAL STRICT SUBJECT & TOPIC BOUNDARY MANDATE (NO OUT-OF-SUBJECT MIXING):
+1. User requested Subject: "${parsedInstruction.subject}" and Topic: "${parsedInstruction.cleanTopic}".
+2. EVERY SINGLE QUESTION generated in this batch MUST be 100% strictly about "${parsedInstruction.cleanTopic}" / "${parsedInstruction.subject}".
+3. YOU ARE STRICTLY FORBIDDEN from including questions from any other subject (e.g., DO NOT put Polity, Physics, Chemistry, Biology, Math, or Reasoning questions inside a History / Delhi Sultanate quiz)!
+4. Formulate authentic Previous Year Questions (PYQ) patterns that have appeared in competitive exams (SSC CGL/CHSL, UPSC, State PSC, BPSC, RRB NTPC, CTET).
+5. Vary PYQ question types across the batch (e.g., administrative terms, rulers & dynasties, battles, monuments, books & travellers, chronological order).
+6. DO NOT repeat the user's instructions or phrases like "Subject history", "for SSC CGL", "cover all the types" in the question stem or options!
+7. Generate exactly ${count} completely UNIQUE, distinct, high-quality MCQs.
+8. Each question must have EXACTLY 4 plausible options, with 0-indexed 'correctAnswerIndex'.
+6. SYSTEMATIC EXPLANATION (NO STORY/ESSAY): Never write a single long paragraph. Separate explanation into logical sections using EMPTY LINES (\n\n), bullet points (•), and bold keywords for highlighting.
+7. HIGHLIGHTING IN EXPLANATION: Wrap 1-3 key terms/concepts in the explanation with **bold** Markdown.
+8. Structure format:
 **🎯 Core Concept:** [Definition with **bold terms**]
 
 **✅ Why Correct:**
@@ -614,7 +401,7 @@ CRITICAL RULES:
 
 **📌 Key Takeaways:**
 • [Point with **bold terms**]
-6. Output strict JSON matching schema.`,
+9. Output strict JSON matching schema.`,
             config: {
               responseMimeType: 'application/json',
               responseSchema: {
@@ -641,7 +428,21 @@ CRITICAL RULES:
           });
           const parsed = JSON.parse(response.text || '{}');
           if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
-            return parsed.questions.map((q: any) => randomizeQuestionOptions({ ...q, id: crypto.randomUUID() }));
+            const seen = new Set<string>();
+            const uniqueClientBatch: Question[] = [];
+            for (const q of parsed.questions) {
+              const k = normalizeQuestionKey(q.question);
+              if (!k || historyKeys.has(k) || seen.has(k)) continue;
+              seen.add(k);
+              uniqueClientBatch.push(randomizeQuestionOptions({ ...q, id: crypto.randomUUID() }));
+            }
+            if (uniqueClientBatch.length >= count) {
+              return uniqueClientBatch.slice(0, count);
+            }
+            const needed = count - uniqueClientBatch.length;
+            const combinedHist = [...history, ...uniqueClientBatch.map(q => q.question)];
+            const fill = getOfflineFallbackQuestions(prompt, needed, combinedHist);
+            return [...uniqueClientBatch, ...fill];
           }
         } catch (_) {
           continue;
@@ -650,8 +451,8 @@ CRITICAL RULES:
     }
   }
 
-  console.warn('AI generation reached quota limit or failed. Returning robust offline fallback quiz questions.');
-  return getOfflineFallbackQuestions(prompt, count);
+  console.warn('AI generation reached quota limit or failed. Returning robust unique offline fallback quiz questions.');
+  return getOfflineFallbackQuestions(prompt, count, history);
 }
 
 /**
@@ -768,20 +569,24 @@ CRITICAL RULES:
 }
 
 /**
- * Infinite mode initializer: pre-generates backup questions right away.
+ * Infinite mode initializer: generates initial questions fast, sets up per-quiz infinite stream.
  */
 export async function generateQuizFromPrompt(
   prompt: string,
-  count: number = 6,
+  count: number = 3,
   language: string = 'English',
-  difficulty: 'easy' | 'medium' | 'hard' = 'medium'
+  difficulty: 'easy' | 'medium' | 'hard' = 'medium',
+  history: string[] = []
 ): Promise<Quiz> {
+  const targetCount = count && count > 0 ? count : 3;
+  const parsed = parsePromptInstructions(prompt);
+
   // First attempt backend generation with server-side keys
   try {
     const res = await fetch('/api/ai/generate-from-prompt', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ prompt, count, language, difficulty })
+      body: JSON.stringify({ prompt, count: targetCount, language, difficulty, history })
     });
     if (res.ok) {
       const data = await res.json();
@@ -793,10 +598,10 @@ export async function generateQuizFromPrompt(
     console.warn('[AI Service] Backend generate-from-prompt failed, falling back to batch questions', err);
   }
 
-  const initialQuestions = await generateBatchQuestions(prompt, [], Math.max(count, 6), language, difficulty);
+  const initialQuestions = await generateBatchQuestions(prompt, history, targetCount, language, difficulty);
   return {
     id: crypto.randomUUID(),
-    title: `Quiz on ${prompt}`,
+    title: parsed.cleanTopic || `Quiz on ${prompt}`,
     questions: initialQuestions,
     createdAt: Date.now(),
     isInfinite: true,
@@ -848,12 +653,16 @@ ${question.options.map((opt, i) => `  ${String.fromCharCode(65 + i)}. ${opt}`).j
 - Student's Choice: ${userSelectedOption !== null && userSelectedOption !== undefined ? `Option ${String.fromCharCode(65 + userSelectedOption)} ("${selectedText}")` : 'None'}
 
 FORMAT REQUIREMENTS:
-Use clean markdown with emojis and bold headers:
+Use clean bullet points with emojis and bold labels:
 - **🎯 Verified Correct Answer:** [Option & short direct summary]
 - **💡 Core Concept Breakdown:** Deep, intuitive explanation of the concept in ${language}.
 ${userSelectedOption !== null && userSelectedOption !== undefined && userSelectedOption !== question.correctAnswerIndex ? `- **⚠️ Mistake Analysis:** Why student's pick (${selectedText}) was wrong.` : ''}
 - **📌 Memory Trick / Exam Tip:** Handy shortcut, mnemonic, or high-yield exam point.
-- **⚡ Quick Concept Check:** One quick 1-line follow-up quiz question.`,
+- **⚡ Quick Concept Check:** One quick 1-line follow-up quiz question.
+
+STRICT RULES:
+- NEVER use raw '#' or markdown hashtags (like '#', '##', '###').
+- Do NOT use harsh highlighters or excessive markup. Keep text crisp and readable.`,
         });
         if (response.text) return response.text;
       } catch (err: any) {
@@ -877,7 +686,7 @@ ${userSelectedOption !== null && userSelectedOption !== undefined && userSelecte
 export async function generateDeepExplanation(
   question: Question,
   userSelectedOption?: number | null,
-  language: string = 'Hindi & English'
+  language: string = 'English'
 ): Promise<string> {
   try {
     const res = await fetch('/api/ai/explain', {
@@ -921,15 +730,28 @@ export async function auditAndFixClientQuizQuestions(
 
   for (let i = 0; i < questions.length; i += BATCH_SIZE) {
     const batch = questions.slice(i, i + BATCH_SIZE);
-    const questionsPayload = batch.map((q, idx) => ({
-      index: i + idx,
-      id: q.id,
-      question: q.question,
-      options: q.options,
-      currentCorrectIndex: q.correctAnswerIndex,
-      currentCorrectOption: q.options[q.correctAnswerIndex] || '',
-      currentExplanation: q.explanation || ''
-    }));
+    const questionsPayload = batch.map((q, idx) => {
+      const qText = (q.questionHindi && q.question && q.questionHindi !== q.question)
+        ? `${q.question}\n(हिंदी: ${q.questionHindi})`
+        : (q.question || q.questionHindi || '');
+
+      const opts = (Array.isArray(q.optionsHindi) && q.optionsHindi.length === q.options.length)
+        ? q.options.map((opt, oIdx) => {
+            const hOpt = q.optionsHindi![oIdx];
+            return (hOpt && hOpt !== opt) ? `${opt} / ${hOpt}` : opt;
+          })
+        : q.options;
+
+      return {
+        index: i + idx,
+        id: q.id,
+        question: qText,
+        options: opts,
+        currentCorrectIndex: q.correctAnswerIndex,
+        currentCorrectOption: opts[q.correctAnswerIndex] || q.options[q.correctAnswerIndex] || '',
+        currentExplanation: q.explanation || q.explanationHindi || ''
+      };
+    });
 
     let batchSuccess = false;
     for (const key of keys) {
@@ -995,13 +817,21 @@ Return strict JSON adhering to the schema.`,
               const wasChanged = newIdx !== origQ.correctAnswerIndex;
 
               if (wasChanged) {
+                const oldOptText = (origQ.optionsHindi?.[origQ.correctAnswerIndex] && origQ.optionsHindi[origQ.correctAnswerIndex] !== origQ.options[origQ.correctAnswerIndex])
+                  ? `${origQ.options[origQ.correctAnswerIndex]} / ${origQ.optionsHindi[origQ.correctAnswerIndex]}`
+                  : (origQ.options[origQ.correctAnswerIndex] || `Option ${origQ.correctAnswerIndex + 1}`);
+
+                const newOptText = (origQ.optionsHindi?.[newIdx] && origQ.optionsHindi[newIdx] !== origQ.options[newIdx])
+                  ? `${origQ.options[newIdx]} / ${origQ.optionsHindi[newIdx]}`
+                  : (origQ.options[newIdx] || `Option ${newIdx + 1}`);
+
                 auditNotes.push({
                   questionIndex: globalIdx + 1,
-                  questionText: origQ.question,
+                  questionText: origQ.questionHindi || origQ.question,
                   oldCorrectIndex: origQ.correctAnswerIndex,
-                  oldOption: origQ.options[origQ.correctAnswerIndex] || '',
+                  oldOption: oldOptText,
                   newCorrectIndex: newIdx,
-                  newOption: origQ.options[newIdx] || '',
+                  newOption: newOptText,
                   reason: auditInfo.auditReason || 'Corrected wrongly marked answer key based on fact verification.'
                 });
               }
@@ -1116,12 +946,7 @@ Output JSON: { questionHindi: string, optionsHindi: string[], explanationHindi: 
     }
   }
 
-  return {
-    ...question,
-    questionHindi: question.questionHindi || question.question,
-    optionsHindi: question.optionsHindi || question.options,
-    explanationHindi: question.explanationHindi || question.explanation
-  };
+  throw new Error("Translation failed: Backend API error or rate limited, and no client API keys are configured.");
 }
 
 /**
@@ -1164,4 +989,366 @@ export async function translateQuizWithAi(
   return translated;
 }
 
+
+
+export async function generateQuizFromImage(
+  base64Image: string,
+  mimeType: string,
+  prompt: string,
+  count: number = 3,
+  language: string = 'English',
+  difficulty: 'easy' | 'medium' | 'hard' = 'medium'
+): Promise<Quiz> {
+  try {
+    const res = await fetch('/api/ai/generate-from-image', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ base64Image, mimeType, prompt, count, language, difficulty })
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Failed to generate quiz from image');
+    }
+    return await res.json();
+  } catch (err: any) {
+    console.error('generateQuizFromImage error:', err);
+    throw err;
+  }
+}
+
+export async function askTutorDoubt(
+  questionData: Question,
+  userDoubt: string
+): Promise<string> {
+  try {
+    const res = await fetch('/api/ai/ask-tutor', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ questionData, userDoubt })
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Failed to ask tutor');
+    }
+    const data = await res.json();
+    return data.answer;
+  } catch (err: any) {
+    console.error('askTutorDoubt error:', err);
+    throw err;
+  }
+}
+
+export interface GeneratePresentationPayload {
+  topicOrPrompt: string;
+  sourceText?: string;
+  seriesBadge?: string;
+  subject?: string;
+  lectureLabel?: string;
+  examTag?: string;
+  watermarkText?: string;
+  language?: string;
+  difficulty?: 'easy' | 'medium' | 'hard';
+  generationMode?: 'theory_only' | 'theory_and_mcq' | 'mcq_only';
+  focusSubject?: 'gs' | 'english' | 'general';
+  conceptSlideCount?: number;
+  mcqSlideCount?: number;
+  includeFlowcharts?: boolean;
+  includeTimeline?: boolean;
+  includeComparison?: boolean;
+  includeAnswerKey?: boolean;
+  batchIndex?: number;
+  totalBatches?: number;
+  coveredTitles?: string[];
+  questionOffset?: number;
+  includeCover?: boolean;
+  includeOutro?: boolean;
+  designVariantMode?: 'auto_mix' | import('../types').SlideDesignVariant;
+  elaborationLevel?: 'deep' | 'standard';
+}
+
+export async function generatePresentationDeck(
+  payload: GeneratePresentationPayload,
+  signal?: AbortSignal
+): Promise<LectureSlideDeck> {
+  const res = await fetch('/api/ai/generate-presentation', {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok) {
+    await handleResponseError(res, 'Failed to generate AI presentation deck');
+  }
+
+  const data = await res.json();
+  if (!data?.deck) {
+    throw new Error('Server returned an empty presentation deck.');
+  }
+  return data.deck as LectureSlideDeck;
+}
+
+export interface LargePresentationProgress {
+  partialDeck: LectureSlideDeck;
+  completedSlides: number;
+  targetSlides: number;
+  currentBatch: number;
+  totalBatches: number;
+  statusText: string;
+}
+
+/**
+ * Generates 1 to 500 slides reliably across sequential Vercel-safe batches (~10-14 slides per call).
+ * Streams partial decks live via `onProgress` and gracefully keeps generated slides if aborted.
+ */
+export async function generateLargePresentationDeck(
+  payload: GeneratePresentationPayload,
+  onProgress?: (progress: LargePresentationProgress) => void,
+  signal?: AbortSignal
+): Promise<LectureSlideDeck> {
+  const mode = payload.generationMode || 'theory_and_mcq';
+  const requestedConcepts =
+    mode === 'mcq_only'
+      ? Math.min(Math.max(Number(payload.conceptSlideCount ?? 1), 1), 5)
+      : Math.min(Math.max(Number(payload.conceptSlideCount ?? 6), 1), 500);
+  const requestedMcqs =
+    mode === 'theory_only'
+      ? 0
+      : Math.min(Math.max(Number(payload.mcqSlideCount ?? 5), 0), 500);
+
+  // Clamp combined target content slides to 500 max
+  const totalConceptTarget = Math.min(requestedConcepts, 500);
+  const totalMcqTarget = Math.min(requestedMcqs, Math.max(0, 500 - totalConceptTarget));
+
+  // Fast single-shot path when total slides fit cleanly inside one Vercel serverless execution
+  if (totalConceptTarget <= 12 && totalMcqTarget <= 14) {
+    const singleDeck = await generatePresentationDeck(
+      {
+        ...payload,
+        conceptSlideCount: totalConceptTarget,
+        mcqSlideCount: totalMcqTarget,
+        batchIndex: 0,
+        totalBatches: 1,
+        includeCover: true,
+        includeOutro: true,
+      },
+      signal
+    );
+    onProgress?.({
+      partialDeck: singleDeck,
+      completedSlides: singleDeck.slides.length,
+      targetSlides: singleDeck.slides.length,
+      currentBatch: 1,
+      totalBatches: 1,
+      statusText: `Completed ${singleDeck.slides.length} slides!`,
+    });
+    return singleDeck;
+  }
+
+  // Plan balanced sequential batches (<= 8 concepts + <= 10 MCQs per batch for ~8-15s responses)
+  const MAX_CONCEPTS_PER_BATCH = 8;
+  const MAX_MCQS_PER_BATCH = 10;
+
+  interface BatchPlan {
+    conceptCount: number;
+    mcqCount: number;
+  }
+
+  const plans: BatchPlan[] = [];
+  let remConcepts = totalConceptTarget;
+  let remMcqs = totalMcqTarget;
+
+  // First generate theory/concept batches (or combined batches if balanced), keeping flow logical
+  while (remConcepts > 0 || remMcqs > 0) {
+    const c = Math.min(remConcepts, MAX_CONCEPTS_PER_BATCH);
+    // Reserve MCQ capacity if concept batch is already full (so total <= 12 slides/request)
+    const mAllowance = c > 0 ? Math.min(MAX_MCQS_PER_BATCH, Math.max(2, 12 - c)) : MAX_MCQS_PER_BATCH;
+    const m = remConcepts > MAX_CONCEPTS_PER_BATCH && remMcqs <= remConcepts
+      ? 0
+      : Math.min(remMcqs, mAllowance);
+
+    plans.push({ conceptCount: c, mcqCount: m });
+    remConcepts -= c;
+    remMcqs -= m;
+  }
+
+  const totalBatches = Math.max(1, plans.length);
+  const estimatedTargetSlides =
+    1 + totalConceptTarget + totalMcqTarget + (totalMcqTarget > 0 && payload.includeAnswerKey !== false ? Math.ceil(totalMcqTarget / 36) : 0) + 1;
+
+  let masterDeck: LectureSlideDeck | null = null;
+  const allSlides: import('../types').LectureSlide[] = [];
+  const allQuestions: import('../types').Question[] = [];
+  const coveredTitles: string[] = [];
+
+  for (let b = 0; b < plans.length; b++) {
+    if (signal?.aborted) break;
+
+    const plan = plans[b];
+    const batchMode: 'theory_only' | 'theory_and_mcq' | 'mcq_only' =
+      plan.mcqCount === 0
+        ? 'theory_only'
+        : plan.conceptCount === 0
+          ? 'mcq_only'
+          : 'theory_and_mcq';
+
+    // Slice sourceText across batches if PDF notes were uploaded so all sections get covered
+    let batchSource = payload.sourceText;
+    if (batchSource && batchSource.length > 6000 && plans.length > 1) {
+      const sliceLen = Math.max(6000, Math.ceil(batchSource.length / plans.length));
+      const start = Math.floor((b * batchSource.length) / plans.length);
+      batchSource = batchSource.slice(start, start + sliceLen);
+    }
+
+    onProgress?.({
+      partialDeck: masterDeck || {
+        id: 'pending',
+        seriesBadge: payload.seriesBadge || 'MASTER BATCH 5.0',
+        subject: (payload.subject || 'GENERAL STUDIES').toUpperCase(),
+        lectureLabel: payload.lectureLabel || 'LECTURE - 1',
+        chapterTitle: (payload.topicOrPrompt || 'LECTURE').toUpperCase().slice(0, 64),
+        watermarkText: payload.watermarkText || 'QUIZ FLASH',
+        language: payload.language || 'Bilingual (English + Hindi)',
+        slides: allSlides,
+        questions: allQuestions,
+      },
+      completedSlides: allSlides.length,
+      targetSlides: estimatedTargetSlides,
+      currentBatch: b + 1,
+      totalBatches,
+      statusText: `Generating Batch ${b + 1} of ${totalBatches} (${allSlides.length}/${estimatedTargetSlides} slides ready)...`,
+    });
+
+    try {
+      const batchDeck = await generatePresentationDeck(
+        {
+          ...payload,
+          sourceText: batchSource,
+          generationMode: batchMode,
+          conceptSlideCount: plan.conceptCount,
+          mcqSlideCount: plan.mcqCount,
+          batchIndex: b,
+          totalBatches,
+          coveredTitles: coveredTitles.slice(-60),
+          questionOffset: allQuestions.length,
+          includeCover: b === 0,
+          includeOutro: false,
+          includeAnswerKey: false,
+        },
+        signal
+      );
+
+      if (!masterDeck) {
+        masterDeck = {
+          ...batchDeck,
+          generationMode: mode,
+          slides: [],
+          questions: [],
+        };
+      }
+
+      for (const sl of batchDeck.slides) {
+        if (allSlides.length >= 500) break;
+        allSlides.push(sl);
+        if (sl.layout !== 'cover' && sl.layout !== 'thank_you' && sl.layout !== 'answer_key') {
+          const titleKey = sl.mcq?.questionEn
+            ? `Q: ${sl.mcq.questionEn.slice(0, 90)}`
+            : sl.title;
+          if (titleKey) coveredTitles.push(titleKey);
+        }
+      }
+
+      if (Array.isArray(batchDeck.questions)) {
+        allQuestions.push(...batchDeck.questions);
+      }
+
+      masterDeck = {
+        ...masterDeck,
+        slides: [...allSlides],
+        questions: [...allQuestions],
+      };
+
+      onProgress?.({
+        partialDeck: masterDeck,
+        completedSlides: allSlides.length,
+        targetSlides: estimatedTargetSlides,
+        currentBatch: b + 1,
+        totalBatches,
+        statusText: `Batch ${b + 1}/${totalBatches} ready · ${allSlides.length} slides generated`,
+      });
+    } catch (err: any) {
+      if (signal?.aborted || err?.name === 'AbortError') {
+        break;
+      }
+      // If we already generated at least one batch, keep partial progress cleanly instead of losing everything
+      if (allSlides.length > 0) {
+        console.warn(`Batch ${b + 1} interrupted (${err?.message}). Keeping ${allSlides.length} generated slides.`);
+        break;
+      }
+      throw err;
+    }
+  }
+
+  if (!masterDeck || allSlides.length === 0) {
+    throw new Error('Generation cancelled before any slides were created.');
+  }
+
+  // Append paginated Answer Key summary slides (max 36 answers per slide so nothing overflows)
+  if (payload.includeAnswerKey !== false && allQuestions.length > 0 && allSlides.length < 498) {
+    const ANSWERS_PER_SLIDE = 36;
+    for (let i = 0; i < allQuestions.length && allSlides.length < 499; i += ANSWERS_PER_SLIDE) {
+      const slice = allQuestions.slice(i, i + ANSWERS_PER_SLIDE);
+      const partLabel =
+        allQuestions.length > ANSWERS_PER_SLIDE
+          ? ` (${i + 1}–${i + slice.length})`
+          : '';
+      allSlides.push({
+        id: crypto.randomUUID(),
+        layout: 'answer_key',
+        designVariant:
+          payload.designVariantMode && payload.designVariantMode !== 'auto_mix'
+            ? payload.designVariantMode
+            : 'classic_frame',
+        title: `Answer Key Summary${partLabel}`,
+        titleHindi: `उत्तर कुंजी${partLabel}`,
+        answerRows: slice.map((q, idx) => ({
+          qNo: i + idx + 1,
+          optionLetter: String.fromCharCode(65 + (q.correctAnswerIndex || 0)),
+          answerText: q.options[q.correctAnswerIndex] || '',
+        })),
+      });
+    }
+  }
+
+  if (allSlides.length < 500) {
+    allSlides.push({
+      id: crypto.randomUUID(),
+      layout: 'thank_you',
+      designVariant:
+        payload.designVariantMode && payload.designVariantMode !== 'auto_mix'
+          ? payload.designVariantMode
+          : 'diagonal_hero',
+      title: 'Thank You!',
+      titleHindi: 'धन्यवाद!',
+      subtitle: `${masterDeck.seriesBadge} • ${masterDeck.subject} • Like, Share & Subscribe!`,
+    });
+  }
+
+  const finalDeck: LectureSlideDeck = {
+    ...masterDeck,
+    slides: allSlides.slice(0, 500),
+    questions: allQuestions,
+  };
+
+  onProgress?.({
+    partialDeck: finalDeck,
+    completedSlides: finalDeck.slides.length,
+    targetSlides: finalDeck.slides.length,
+    currentBatch: totalBatches,
+    totalBatches,
+    statusText: `Completed ${finalDeck.slides.length} slides!`,
+  });
+
+  return finalDeck;
+}
 

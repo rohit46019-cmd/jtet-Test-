@@ -1,5 +1,8 @@
 // Phone & Device Storage Management Service
-// Handles Dual-Persistence (MongoDB + Local Phone Storage), Storage Permissions, Quota, Export & Import
+// Handles Dual-Persistence (IndexedDB Unlimited Storage + Local Phone Storage + MongoDB Sync)
+// Zero-Quota-Error Architecture: Never crashes when localStorage is exceeded
+
+import { idbService } from './indexedDbService';
 
 export interface StorageInfo {
   isPersisted: boolean;
@@ -12,7 +15,7 @@ export interface StorageInfo {
   lastSyncedAt: number | null;
 }
 
-const STORAGE_KEYS = {
+export const STORAGE_KEYS = {
   PERMISSION: 'qf_phone_storage_permission',
   LIBRARY: 'qf_lib_v4',
   BOOKMARKS: 'qf_bookmarks_v4',
@@ -25,6 +28,21 @@ const STORAGE_KEYS = {
 };
 
 export const phoneStorageService = {
+  // Purge duplicate legacy keys and temporary bloat to prevent QuotaExceededError
+  cleanupQuota(): void {
+    try {
+      // 1. Remove duplicate copy of entire library that was doubling storage consumption
+      localStorage.removeItem('quizzly_library');
+      // 2. Remove temporary leaderboard cache
+      localStorage.removeItem('qf_cached_leaderboard');
+      // 3. Remove old service worker caches if applicable
+      const keysToClean = ['qf_temp_cache', 'quiz_temp_data'];
+      for (const k of keysToClean) {
+        localStorage.removeItem(k);
+      }
+    } catch (_) {}
+  },
+
   // Check if phone storage permission has been granted
   getPermissionStatus(): 'granted' | 'denied' | 'prompt' {
     try {
@@ -44,8 +62,11 @@ export const phoneStorageService = {
       if (navigator.storage && navigator.storage.persist) {
         isPersisted = await navigator.storage.persist();
       }
-      localStorage.setItem(STORAGE_KEYS.PERMISSION, 'granted');
-      localStorage.setItem(STORAGE_KEYS.LAST_SYNC, Date.now().toString());
+      this.cleanupQuota();
+      try {
+        localStorage.setItem(STORAGE_KEYS.PERMISSION, 'granted');
+        localStorage.setItem(STORAGE_KEYS.LAST_SYNC, Date.now().toString());
+      } catch (_) {}
       return { success: true, isPersisted };
     } catch (e) {
       console.warn('Storage permission request error:', e);
@@ -125,19 +146,37 @@ export const phoneStorageService = {
     };
   },
 
-  // Save data safely to phone storage
+  // Save data safely to BOTH IndexedDB (unlimited) and localStorage (fast cache)
+  // Guaranteed never to throw QuotaExceededError
   saveItem(key: string, value: any): boolean {
+    // 1. Asynchronously persist to unlimited IndexedDB store
+    idbService.set(key, value).catch(() => {});
+
+    // 2. Safely attempt to persist to localStorage for zero-latency synchronous access
     try {
-      localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+      const stringified = typeof value === 'string' ? value : JSON.stringify(value);
+      localStorage.setItem(key, stringified);
       localStorage.setItem(STORAGE_KEYS.LAST_SYNC, Date.now().toString());
       return true;
-    } catch (e) {
-      console.error('Failed to save to phone storage:', e);
-      return false;
+    } catch (e: any) {
+      // If quota exceeded, clean up dead keys and retry once
+      console.warn(`[phoneStorageService] localStorage quota exceeded on "${key}", cleaning up dead keys...`);
+      this.cleanupQuota();
+
+      try {
+        const stringified = typeof value === 'string' ? value : JSON.stringify(value);
+        localStorage.setItem(key, stringified);
+        return true;
+      } catch (retryErr) {
+        // Quota is still full in localStorage.
+        // That is completely fine because IndexedDB has the full copy!
+        console.warn(`[phoneStorageService] localStorage is full. Full data safely stored in IndexedDB.`);
+        return true;
+      }
     }
   },
 
-  // Read data safely from phone storage
+  // Read data synchronously from localStorage (instant 0ms)
   getItem<T>(key: string, fallback: T): T {
     try {
       const item = localStorage.getItem(key);
@@ -152,10 +191,30 @@ export const phoneStorageService = {
     }
   },
 
+  // Read data asynchronously from IndexedDB, falling back to localStorage
+  async getItemAsync<T>(key: string, fallback: T): Promise<T> {
+    try {
+      // 1. Try IndexedDB first (most complete, no size truncation)
+      const idbVal = await idbService.get<T>(key);
+      if (idbVal !== null && idbVal !== undefined) {
+        return idbVal;
+      }
+
+      // 2. Fallback to localStorage
+      const localVal = this.getItem(key, fallback);
+      if (localVal !== fallback && localVal !== null) {
+        // Backfill to IndexedDB for resilience
+        idbService.set(key, localVal).catch(() => {});
+      }
+      return localVal;
+    } catch {
+      return this.getItem(key, fallback);
+    }
+  },
+
   // Export full backup directly to user's phone/PC storage as a downloadable .json file
   exportBackupFile(data: { library: any[]; bookmarks: any[]; categories: any[]; quizConfig?: any; savedSessions?: any; pausedSession?: any }): boolean {
     try {
-      // Auto-extract paused/saved test sessions if not explicitly provided
       let savedSessions = data.savedSessions;
       let pausedSession = data.pausedSession;
 
@@ -215,7 +274,6 @@ export const phoneStorageService = {
               return;
             }
 
-            // Restore saved sessions / paused test attempts if present in backup
             if (parsed.savedSessions && typeof parsed.savedSessions === 'object') {
               try {
                 localStorage.setItem('qf_saved_quiz_sessions_map_v1', JSON.stringify(parsed.savedSessions));

@@ -2,23 +2,27 @@ import React, { useState, useEffect } from 'react';
 import { Category, Quiz } from '../types';
 import { 
   Trash2, Plus, Edit2, Check, X, Users, BookOpen, Shield, Trophy, 
-  FolderPlus, Tag, Image as ImageIcon, Timer, Target, Save, 
+  FolderPlus, FolderMinus, Tag, Image as ImageIcon, Timer, Target, Save, 
   CheckCircle2, AlertTriangle, MessageSquare, Sparkles,
-  ChevronLeft, ChevronRight, HelpCircle
+  ChevronLeft, ChevronRight, HelpCircle, Bell as BellIcon, RefreshCcw, Send,
+  Star, Eye, EyeOff, Copy, Download, FileUp, Database, Sliders, UserPlus, Ban, RotateCcw, ListFilter, Play, Search
 } from 'lucide-react';
 import { getTopicThumbnail, TopicImage } from '../lib/thumbnailHelper';
+import { phoneStorageService } from '../services/phoneStorageService';
+import { QuestionEditorModal } from './QuestionEditorModal';
 
 interface AdminPanelProps {
   categories?: Category[];
   onCategoriesUpdated?: (cats: Category[]) => void;
+  onQuizzesUpdated?: (quizzes: any[]) => void;
 }
 
-export default function AdminPanel({ categories: externalCategories, onCategoriesUpdated }: AdminPanelProps = {}) {
+export default function AdminPanel({ categories: externalCategories, onCategoriesUpdated, onQuizzesUpdated }: AdminPanelProps = {}) {
   const [categories, setCategories] = useState<Category[]>(externalCategories && externalCategories.length > 0 ? externalCategories : []);
   const [users, setUsers] = useState<any[]>([]);
   const [quizzes, setQuizzes] = useState<any[]>([]);
   const [reports, setReports] = useState<any[]>([]);
-  const [activeTab, setActiveTab] = useState<'categories' | 'users' | 'quizzes' | 'settings' | 'reports'>('categories');
+  const [activeTab, setActiveTab] = useState<'categories' | 'users' | 'quizzes' | 'settings' | 'reports' | 'notifications' | 'analytics'>('categories');
   const [newCatName, setNewCatName] = useState('');
   const [newCatThumbnail, setNewCatThumbnail] = useState('');
   const [newCatIcon, setNewCatIcon] = useState('📁');
@@ -56,12 +60,113 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
   const [savingSettings, setSavingSettings] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
+  // Notifications state
+  const [notifTitle, setNotifTitle] = useState('');
+  const [notifMessage, setNotifMessage] = useState('');
+  const [notifType, setNotifType] = useState<'info' | 'warning' | 'success' | 'global'>('info');
+  const [notifTarget, setNotifTarget] = useState('all');
+  const [isSendingNotif, setIsSendingNotif] = useState(false);
+
   // Pagination States
   const [categoriesPage, setCategoriesPage] = useState(1);
   const [usersPage, setUsersPage] = useState(1);
   const [quizzesPage, setQuizzesPage] = useState(1);
   const [reportsPage, setReportsPage] = useState(1);
   const ITEMS_PER_PAGE = 6; // Compact list length
+
+  const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
+  const [selectedQuizzes, setSelectedQuizzes] = useState<string[]>([]);
+
+  // Advanced Admin Rights States
+  const [quizSearchQuery, setQuizSearchQuery] = useState('');
+  const [userSearchQuery, setUserSearchQuery] = useState('');
+  
+  // Modals for editing quiz and inspecting questions
+  const [editingQuizModal, setEditingQuizModal] = useState<any | null>(null);
+  const [inspectingQuizQuestions, setInspectingQuizQuestions] = useState<any | null>(null);
+  const [editingQuestionModalData, setEditingQuestionModalData] = useState<{ question: any; index: number; quiz: any } | null>(null);
+  const [editingQuestionIdx, setEditingQuestionIdx] = useState<number | null>(null);
+  
+  // Modals for user management
+  const [showCreateUserModal, setShowCreateUserModal] = useState(false);
+  const [newUserId, setNewUserId] = useState('');
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserRole, setNewUserRole] = useState<'user' | 'admin'>('user');
+  const [newUserPoints, setNewUserPoints] = useState(100);
+  const [editingUserModal, setEditingUserModal] = useState<any | null>(null);
+
+  // Backup & Restore
+  const [backupExportSuccess, setBackupExportSuccess] = useState(false);
+
+  // In-app Toast & Confirmation Modal (replaces native alert/confirm for Windows Desktop)
+  const [adminToast, setAdminToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    isDanger?: boolean;
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
+
+  const showAdminToast = (type: 'success' | 'error', text: string) => {
+    setAdminToast({ type, text });
+    setTimeout(() => {
+      setAdminToast(prev => (prev?.text === text ? null : prev));
+    }, 3500);
+  };
+
+  const handleBulkDeleteUsers = () => {
+    if (!selectedUsers.length) return;
+    setPendingConfirm({
+      title: 'Delete Selected Users',
+      message: `Delete ${selectedUsers.length} selected users? This action cannot be undone.`,
+      confirmLabel: 'Delete Users',
+      isDanger: true,
+      onConfirm: async () => {
+        setLoading(true);
+        try {
+          for (const id of selectedUsers) {
+            await fetch(`/api/users/${id}`, { method: 'DELETE' });
+          }
+          setUsers(prev => prev.filter(u => !selectedUsers.includes(u.id)));
+          setSelectedUsers([]);
+          showAdminToast('success', 'Selected users deleted.');
+        } catch (e) {
+          console.error(e);
+          showAdminToast('error', 'Failed to delete selected users.');
+        }
+        setLoading(false);
+      }
+    });
+  };
+
+  const handleBulkDeleteQuizzes = () => {
+    if (!selectedQuizzes.length) return;
+    setPendingConfirm({
+      title: 'Delete Selected Quizzes',
+      message: `Delete ${selectedQuizzes.length} selected quizzes from cloud?`,
+      confirmLabel: 'Delete Quizzes',
+      isDanger: true,
+      onConfirm: async () => {
+        setLoading(true);
+        try {
+          for (const id of selectedQuizzes) {
+            await fetch(`/api/quizzes/${id}`, { method: 'DELETE' });
+          }
+          const updated = quizzes.filter(q => !selectedQuizzes.includes(q.id));
+          setQuizzes(updated);
+          phoneStorageService.saveItem('qf_lib_v4', updated);
+          setSelectedQuizzes([]);
+          showAdminToast('success', 'Selected quizzes deleted.');
+        } catch (e) {
+          console.error(e);
+          showAdminToast('error', 'Failed to delete selected quizzes.');
+        }
+        setLoading(false);
+      }
+    });
+  };
 
   const generateSafeId = (prefix = 'cat') => {
     if (typeof crypto !== 'undefined' && crypto?.randomUUID) {
@@ -153,7 +258,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
       if (quizRes.ok) {
         const quizData = await quizRes.json();
         setQuizzes(quizData);
-        localStorage.setItem('qf_lib_v4', JSON.stringify(quizData));
+        phoneStorageService.saveItem('qf_lib_v4', quizData);
       }
       if (reportRes && reportRes.ok) {
         const reportData = await reportRes.json();
@@ -235,30 +340,108 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
 
   const handleSeedDefaultCategories = async () => {
     setSeedingLoading(true);
+    const starterCategories: Category[] = [
+      { id: 'cat_gk', name: 'General Knowledge', parentId: null, icon: '🌍', createdAt: Date.now() },
+      { id: 'cat_sci', name: 'Science', parentId: null, icon: '⚛️', createdAt: Date.now() },
+      { id: 'cat_hist', name: 'History', parentId: null, icon: '📜', createdAt: Date.now() },
+      { id: 'cat_geo', name: 'Geography', parentId: null, icon: '📍', createdAt: Date.now() },
+      { id: 'cat_tech', name: 'Technology', parentId: null, icon: '💻', createdAt: Date.now() }
+    ];
+
     try {
+      // First try to fetch existing
       const res = await fetch('/api/categories');
       if (res.ok) {
         const data = await res.json();
         if (data && data.length > 0) {
           syncCategories(data);
+          setSeedingLoading(false);
+          return;
         }
       }
+
+      // If empty, seed from starter
+      for (const cat of starterCategories) {
+        await fetch('/api/categories', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cat)
+        });
+      }
+      syncCategories(starterCategories);
+      showAdminToast('success', 'Starter categories seeded successfully.');
     } catch (e) {
       console.error('Failed to reload starter categories:', e);
+      showAdminToast('error', 'Failed to seed starter categories.');
     }
     setSeedingLoading(false);
   };
 
-  const handleDeleteCategory = async (id: string) => {
-    if (!confirm('Delete category? All subcategories will also be affected.')) return;
-    const updated = categories.filter(c => c.id !== id && c.parentId !== id);
-    syncCategories(updated);
+  const handleClearAllCategories = () => {
+    setPendingConfirm({
+      title: 'Clear All Categories',
+      message: 'CRITICAL ACTION: Delete ALL categories from Cloud Database? This cannot be undone.',
+      confirmLabel: 'Delete All',
+      isDanger: true,
+      onConfirm: async () => {
+        setLoading(true);
+        try {
+          for (const cat of categories) {
+            await fetch(`/api/categories/${cat.id}`, { method: 'DELETE' });
+          }
+          syncCategories([]);
+          showAdminToast('success', 'All categories cleared.');
+        } catch (e) {
+          console.error(e);
+          showAdminToast('error', 'Failed to clear categories.');
+        }
+        setLoading(false);
+      }
+    });
+  };
 
-    try {
-      await fetch(`/api/categories/${id}`, { method: 'DELETE' });
-    } catch (e) {
-      console.error(e);
-    }
+  const handleClearAllQuizzes = () => {
+    setPendingConfirm({
+      title: 'Clear All Cloud Quizzes',
+      message: 'CRITICAL ACTION: Delete ALL cloud quizzes? This cannot be undone.',
+      confirmLabel: 'Delete All',
+      isDanger: true,
+      onConfirm: async () => {
+        setLoading(true);
+        try {
+          for (const quiz of quizzes) {
+            await fetch(`/api/quizzes/${quiz.id}`, { method: 'DELETE' });
+          }
+          setQuizzes([]);
+          phoneStorageService.saveItem('qf_lib_v4', []);
+          showAdminToast('success', 'All cloud quizzes cleared.');
+        } catch (e) {
+          console.error(e);
+          showAdminToast('error', 'Failed to clear cloud quizzes.');
+        }
+        setLoading(false);
+      }
+    });
+  };
+
+  const handleDeleteCategory = (id: string) => {
+    setPendingConfirm({
+      title: 'Delete Category',
+      message: 'Delete this category? All subcategories will also be affected.',
+      confirmLabel: 'Delete',
+      isDanger: true,
+      onConfirm: async () => {
+        const updated = categories.filter(c => c.id !== id && c.parentId !== id);
+        syncCategories(updated);
+
+        try {
+          await fetch(`/api/categories/${id}`, { method: 'DELETE' });
+          showAdminToast('success', 'Category deleted.');
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    });
   };
 
   const handleUpdateCategory = async (id: string) => {
@@ -293,7 +476,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
     if (savedLib) {
       const lib = JSON.parse(savedLib);
       const updated = lib.map((q: any) => q.id === quizId ? { ...q, categoryId, subCategoryId } : q);
-      localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+      phoneStorageService.saveItem('qf_lib_v4', updated);
     }
 
     try {
@@ -307,17 +490,25 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
     }
   };
 
-  const handleDeleteQuiz = async (id: string) => {
-    if (!confirm('Delete public quiz from MongoDB cloud?')) return;
-    const updated = quizzes.filter(q => q.id !== id);
-    setQuizzes(updated);
-    localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+  const handleDeleteQuiz = (id: string) => {
+    setPendingConfirm({
+      title: 'Delete Cloud Quiz',
+      message: 'Delete this public quiz from MongoDB cloud?',
+      confirmLabel: 'Delete Quiz',
+      isDanger: true,
+      onConfirm: async () => {
+        const updated = quizzes.filter(q => q.id !== id);
+        setQuizzes(updated);
+        phoneStorageService.saveItem('qf_lib_v4', updated);
 
-    try {
-      await fetch(`/api/quizzes/${id}`, { method: 'DELETE' });
-    } catch (e) {
-      console.error(e);
-    }
+        try {
+          await fetch(`/api/quizzes/${id}`, { method: 'DELETE' });
+          showAdminToast('success', 'Quiz deleted from cloud.');
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    });
   };
 
   const handleToggleAdmin = async (userId: string, currentRole: string) => {
@@ -348,14 +539,405 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
     }
   };
 
-  const handleDeleteUser = async (userId: string) => {
-    if (!confirm('Delete user profile?')) return;
-    setUsers(prev => prev.filter(u => u.id !== userId));
+  const handleDeleteUser = (userId: string) => {
+    setPendingConfirm({
+      title: 'Delete User Profile',
+      message: 'Delete this user profile permanently?',
+      confirmLabel: 'Delete User',
+      isDanger: true,
+      onConfirm: async () => {
+        setUsers(prev => prev.filter(u => u.id !== userId));
+        try {
+          await fetch(`/api/users/${userId}`, { method: 'DELETE' });
+          showAdminToast('success', 'User profile deleted.');
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    });
+  };
+
+  // --- ADVANCED ADMIN CONTROLS FOR QUIZZES ---
+  const handleToggleFeaturedQuiz = async (quizId: string, currentFeatured: boolean) => {
+    const nextVal = !currentFeatured;
+    const updated = quizzes.map(q => q.id === quizId ? { ...q, isFeatured: nextVal } : q);
+    setQuizzes(updated);
+    phoneStorageService.saveItem('qf_lib_v4', updated);
+
     try {
-      await fetch(`/api/users/${userId}`, { method: 'DELETE' });
+      await fetch(`/api/quizzes/${quizId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isFeatured: nextVal })
+      });
     } catch (e) {
       console.error(e);
     }
+  };
+
+  const handleTogglePublishQuiz = async (quizId: string, currentPublished: boolean) => {
+    const nextVal = !currentPublished;
+    const updated = quizzes.map(q => q.id === quizId ? { ...q, isPublished: nextVal } : q);
+    setQuizzes(updated);
+    phoneStorageService.saveItem('qf_lib_v4', updated);
+
+    try {
+      await fetch(`/api/quizzes/${quizId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isPublished: nextVal })
+      });
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleSaveQuizModal = async () => {
+    if (!editingQuizModal || !editingQuizModal.title?.trim()) return;
+    const qId = editingQuizModal.id;
+    const updatedQuiz = {
+      ...editingQuizModal,
+      title: editingQuizModal.title.trim(),
+      description: editingQuizModal.description?.trim() || '',
+      categoryId: editingQuizModal.categoryId || '',
+      subCategoryId: editingQuizModal.subCategoryId || '',
+      timePerQuestion: Number(editingQuizModal.timePerQuestion || 0),
+      positiveMarks: Number(editingQuizModal.positiveMarks || 1),
+      negativeMarks: Number(editingQuizModal.negativeMarks || 0.25),
+      updatedAt: Date.now()
+    };
+
+    const updated = quizzes.map(q => q.id === qId ? updatedQuiz : q);
+    setQuizzes(updated);
+    phoneStorageService.saveItem('qf_lib_v4', updated);
+    setEditingQuizModal(null);
+
+    try {
+      await fetch(`/api/quizzes/${qId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedQuiz)
+      });
+      showAdminToast('success', 'Quiz details updated successfully.');
+    } catch (e) {
+      console.error(e);
+      showAdminToast('error', 'Failed to save quiz updates to server.');
+    }
+  };
+
+  const handleDuplicateQuiz = async (sourceQuiz: any) => {
+    const newId = generateSafeId('quiz');
+    const cloned = {
+      ...sourceQuiz,
+      id: newId,
+      title: `${sourceQuiz.title} (Copy)`,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    delete cloned._id;
+
+    const updated = [cloned, ...quizzes];
+    setQuizzes(updated);
+    phoneStorageService.saveItem('qf_lib_v4', updated);
+
+    try {
+      await fetch('/api/quizzes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cloned)
+      });
+      showAdminToast('success', 'Quiz cloned successfully.');
+    } catch (e) {
+      console.error(e);
+      showAdminToast('error', 'Failed to clone quiz to server.');
+    }
+  };
+
+  const handleExportQuizJson = (quiz: any) => {
+    const cleanQuiz = {
+      title: quiz.title,
+      description: quiz.description || '',
+      timePerQuestion: quiz.timePerQuestion || 0,
+      positiveMarks: quiz.positiveMarks || 1,
+      negativeMarks: quiz.negativeMarks || 0.25,
+      questions: quiz.questions || []
+    };
+    const blob = new Blob([JSON.stringify(cleanQuiz, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(quiz.title || 'quiz').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+    const handleAddNewQuestionToInspectedQuiz = async () => {
+    if (!inspectingQuizQuestions) return;
+    const quizId = inspectingQuizQuestions.id;
+    const newQuestionObj = {
+      id: 'q_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+      question: 'New Question Statement',
+      options: ['Option A', 'Option B', 'Option C', 'Option D'],
+      correctAnswerIndex: 0,
+      explanation: 'Detailed solution explanation here.'
+    };
+    const questions = [...(inspectingQuizQuestions.questions || []), newQuestionObj];
+    const updatedQuiz = { ...inspectingQuizQuestions, questions, updatedAt: Date.now() };
+    setInspectingQuizQuestions(updatedQuiz);
+    const updated = quizzes.map(q => q.id === quizId ? updatedQuiz : q);
+    setQuizzes(updated);
+    phoneStorageService.saveItem('qf_lib_v4', updated);
+    onQuizzesUpdated?.(updated);
+
+    try {
+      await fetch(`/api/quizzes/${quizId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ questions, updatedAt: Date.now() })
+      });
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleDeleteQuestionFromInspectedQuiz = (qIndex: number) => {
+    if (!inspectingQuizQuestions) return;
+    if ((inspectingQuizQuestions.questions || []).length <= 1) {
+      showAdminToast('error', 'A quiz must have at least 1 question.');
+      return;
+    }
+    setPendingConfirm({
+      title: 'Delete Question',
+      message: `Delete question #${qIndex + 1} from this quiz?`,
+      confirmLabel: 'Delete Question',
+      isDanger: true,
+      onConfirm: async () => {
+        const quizId = inspectingQuizQuestions.id;
+        const questions = inspectingQuizQuestions.questions.filter((_: any, i: number) => i !== qIndex);
+        const updatedQuiz = { ...inspectingQuizQuestions, questions, updatedAt: Date.now() };
+        setInspectingQuizQuestions(updatedQuiz);
+        const updated = quizzes.map(q => q.id === quizId ? updatedQuiz : q);
+        setQuizzes(updated);
+        phoneStorageService.saveItem('qf_lib_v4', updated);
+        onQuizzesUpdated?.(updated);
+
+        try {
+          await fetch(`/api/quizzes/${quizId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ questions, updatedAt: Date.now() })
+          });
+          showAdminToast('success', `Question #${qIndex + 1} deleted.`);
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    });
+  };
+
+  const handleSaveInspectedQuestion = async (qIndex: number, newQuestionObj: any) => {
+    if (!inspectingQuizQuestions) return;
+    const quizId = inspectingQuizQuestions.id;
+    const questions = [...(inspectingQuizQuestions.questions || [])];
+    questions[qIndex] = newQuestionObj;
+
+    const updatedQuiz = {
+      ...inspectingQuizQuestions,
+      questions,
+      updatedAt: Date.now()
+    };
+
+    setInspectingQuizQuestions(updatedQuiz);
+    const updated = quizzes.map(q => q.id === quizId ? updatedQuiz : q);
+    setQuizzes(updated);
+    phoneStorageService.saveItem('qf_lib_v4', updated);
+    onQuizzesUpdated?.(updated);
+    setEditingQuestionIdx(null);
+    setEditingQuestionModalData(null);
+
+    try {
+      await fetch(`/api/quizzes/${quizId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ questions })
+      });
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  // --- ADVANCED ADMIN CONTROLS FOR USERS ---
+  const handleCreateUserSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newUserId.trim()) return;
+    const cleanId = newUserId.trim().replace(/\s+/g, '_');
+    const email = newUserEmail.trim() || `${cleanId}@quizflash.app`;
+    const name = newUserName.trim() || cleanId;
+
+    const newUserObj = {
+      id: cleanId,
+      name,
+      email,
+      role: newUserRole,
+      totalPoints: Number(newUserPoints) || 0,
+      questionsAttempted: 0,
+      correctAnswers: 0,
+      createdAt: Date.now(),
+      lastActive: Date.now()
+    };
+
+    setUsers(prev => [newUserObj, ...prev.filter(u => u.id !== cleanId)]);
+    setShowCreateUserModal(false);
+    setNewUserId('');
+    setNewUserName('');
+    setNewUserEmail('');
+    setNewUserPoints(100);
+
+    try {
+      await fetch('/api/users/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newUserObj)
+      });
+      showAdminToast('success', `User "${name}" (ID: ${cleanId}) created successfully.`);
+    } catch (e) {
+      console.error(e);
+      showAdminToast('error', 'Failed to register user in backend.');
+    }
+  };
+
+  const handleSaveUserModal = async () => {
+    if (!editingUserModal) return;
+    const uId = editingUserModal.id;
+    const updated = users.map(u => u.id === uId ? editingUserModal : u);
+    setUsers(updated);
+    setEditingUserModal(null);
+
+    try {
+      await fetch(`/api/users/${uId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editingUserModal.name,
+          email: editingUserModal.email,
+          role: editingUserModal.role,
+          totalPoints: Number(editingUserModal.totalPoints) || 0,
+          isBanned: editingUserModal.isBanned || false
+        })
+      });
+      showAdminToast('success', 'User details saved.');
+    } catch (e) {
+      console.error(e);
+      showAdminToast('error', 'Failed to save user details.');
+    }
+  };
+
+  const handleToggleBanUser = async (user: any) => {
+    const nextBan = !user.isBanned;
+    setUsers(prev => prev.map(u => u.id === user.id ? { ...u, isBanned: nextBan } : u));
+    try {
+      await fetch(`/api/users/${user.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isBanned: nextBan })
+      });
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleResetUserStats = (userId: string) => {
+    setPendingConfirm({
+      title: 'Reset User Stats',
+      message: 'Reset this user points, test attempts, and scores to 0?',
+      confirmLabel: 'Reset to Zero',
+      isDanger: true,
+      onConfirm: async () => {
+        setUsers(prev => prev.map(u => u.id === userId ? { ...u, totalPoints: 0, questionsAttempted: 0, correctAnswers: 0 } : u));
+        try {
+          await fetch(`/api/users/${userId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ totalPoints: 0, questionsAttempted: 0, correctAnswers: 0 })
+          });
+          showAdminToast('success', 'User stats reset to zero.');
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    });
+  };
+
+  // --- SYSTEM BACKUP & RESTORE ---
+  const handleExportDatabaseBackup = () => {
+    const backupData = {
+      version: '4.0',
+      exportedAt: new Date().toISOString(),
+      categories,
+      quizzes,
+      users,
+      config: {
+        positiveMarks,
+        negativeMarks,
+        timePerQuestion
+      }
+    };
+    const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `quizflash_complete_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupExportSuccess(true);
+    setTimeout(() => setBackupExportSuccess(false), 3000);
+  };
+
+  const handleImportDatabaseBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        setPendingConfirm({
+          title: 'Restore Backup',
+          message: `Restore backup containing ${parsed.quizzes?.length || 0} quizzes and ${parsed.categories?.length || 0} categories?`,
+          confirmLabel: 'Restore Now',
+          isDanger: false,
+          onConfirm: async () => {
+            if (Array.isArray(parsed.categories) && parsed.categories.length > 0) {
+              syncCategories(parsed.categories);
+              for (const cat of parsed.categories) {
+                await fetch('/api/categories', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(cat)
+                }).catch(() => {});
+              }
+            }
+
+            if (Array.isArray(parsed.quizzes) && parsed.quizzes.length > 0) {
+              setQuizzes(parsed.quizzes);
+              phoneStorageService.saveItem('qf_lib_v4', parsed.quizzes);
+              for (const q of parsed.quizzes) {
+                await fetch('/api/quizzes', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(q)
+                }).catch(() => {});
+              }
+            }
+
+            showAdminToast('success', 'Backup restored successfully into database.');
+          }
+        });
+      } catch (err: any) {
+        showAdminToast('error', 'Invalid backup JSON format: ' + err.message);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   const startEditingReport = (report: any) => {
@@ -379,7 +961,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
     try {
       const quizToEdit = quizzes.find(q => q.id === report.quizId);
       if (!quizToEdit) {
-        alert('Quiz not found. It might have been deleted.');
+        showAdminToast('error', 'Quiz not found. It might have been deleted.');
         setIsSavingReportEdit(false);
         return;
       }
@@ -418,33 +1000,71 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
         if (savedLib) {
           const lib = JSON.parse(savedLib);
           const updatedLib = lib.map((q: any) => q.id === report.quizId ? updatedQuiz : q);
-          localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
+          phoneStorageService.saveItem('qf_lib_v4', updatedLib);
         }
 
         await fetchAll();
         setEditingReportId(null);
+        showAdminToast('success', 'Question updated and report resolved.');
       } else {
-        alert('Failed to save updated quiz.');
+        showAdminToast('error', 'Failed to save updated quiz.');
       }
     } catch (err) {
       console.error(err);
-      alert('Failed to save changes.');
+      showAdminToast('error', 'Failed to save changes.');
     } finally {
       setIsSavingReportEdit(false);
     }
   };
 
-  const handleDeleteReport = async (reportId: string) => {
-    if (!confirm('Resolve and dismiss this report?')) return;
+  const handleDeleteReport = (reportId: string) => {
+    setPendingConfirm({
+      title: 'Dismiss Report',
+      message: 'Resolve and dismiss this user report?',
+      confirmLabel: 'Dismiss Report',
+      isDanger: false,
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`/api/reports/${reportId}`, {
+            method: 'DELETE'
+          });
+          if (res.ok) {
+            setReports(prev => prev.filter(r => r.id !== reportId));
+            showAdminToast('success', 'Report dismissed.');
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    });
+  };
+
+  const handleSendNotification = async () => {
+    if (!notifTitle.trim() || !notifMessage.trim()) return;
+    setIsSendingNotif(true);
     try {
-      const res = await fetch(`/api/reports/${reportId}`, {
-        method: 'DELETE'
+      const res = await fetch('/api/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: notifTitle,
+          message: notifMessage,
+          type: notifType,
+          targetUserId: notifTarget
+        })
       });
       if (res.ok) {
-        setReports(prev => prev.filter(r => r.id !== reportId));
+        showAdminToast('success', 'Notification sent successfully.');
+        setNotifTitle('');
+        setNotifMessage('');
+      } else {
+        showAdminToast('error', 'Failed to send notification.');
       }
     } catch (e) {
       console.error(e);
+      showAdminToast('error', 'Error sending notification.');
+    } finally {
+      setIsSendingNotif(false);
     }
   };
 
@@ -468,11 +1088,25 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
   const activeCategoriesPage = Math.min(categoriesPage, Math.max(1, Math.ceil(filteredMainCategories.length / ITEMS_PER_PAGE)));
   const paginatedMainCategories = filteredMainCategories.slice((activeCategoriesPage - 1) * ITEMS_PER_PAGE, activeCategoriesPage * ITEMS_PER_PAGE);
 
-  const activeUsersPage = Math.min(usersPage, Math.max(1, Math.ceil(users.length / ITEMS_PER_PAGE)));
-  const paginatedUsers = users.slice((activeUsersPage - 1) * ITEMS_PER_PAGE, activeUsersPage * ITEMS_PER_PAGE);
+  // Filtered Users with Search
+  const filteredUsers = userSearchQuery.trim()
+    ? users.filter(u => {
+        const q = userSearchQuery.toLowerCase();
+        return (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.id || '').toLowerCase().includes(q);
+      })
+    : users;
+  const activeUsersPage = Math.min(usersPage, Math.max(1, Math.ceil(filteredUsers.length / ITEMS_PER_PAGE)));
+  const paginatedUsers = filteredUsers.slice((activeUsersPage - 1) * ITEMS_PER_PAGE, activeUsersPage * ITEMS_PER_PAGE);
 
-  const activeQuizzesPage = Math.min(quizzesPage, Math.max(1, Math.ceil(quizzes.length / ITEMS_PER_PAGE)));
-  const paginatedQuizzes = quizzes.slice((activeQuizzesPage - 1) * ITEMS_PER_PAGE, activeQuizzesPage * ITEMS_PER_PAGE);
+  // Filtered Quizzes with Search
+  const filteredQuizzes = quizSearchQuery.trim()
+    ? quizzes.filter(q => {
+        const query = quizSearchQuery.toLowerCase();
+        return (q.title || '').toLowerCase().includes(query) || (q.id || '').toLowerCase().includes(query) || (q.description || '').toLowerCase().includes(query);
+      })
+    : quizzes;
+  const activeQuizzesPage = Math.min(quizzesPage, Math.max(1, Math.ceil(filteredQuizzes.length / ITEMS_PER_PAGE)));
+  const paginatedQuizzes = filteredQuizzes.slice((activeQuizzesPage - 1) * ITEMS_PER_PAGE, activeQuizzesPage * ITEMS_PER_PAGE);
 
   const activeReportsPage = Math.min(reportsPage, Math.max(1, Math.ceil(reports.length / 4)));
   const paginatedReports = reports.slice((activeReportsPage - 1) * 4, activeReportsPage * 4);
@@ -532,77 +1166,169 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
   };
 
   return (
-    <div className="max-w-4xl mx-auto p-2 sm:p-3 animate-in fade-in duration-200 pb-16 select-text text-slate-800 dark:text-slate-200">
-      {/* Mini Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 mb-4 border-b border-slate-100 dark:border-slate-800 pb-3">
-        <div>
-          <h2 className="text-base sm:text-lg font-black uppercase tracking-tight flex items-center gap-1.5 text-slate-900 dark:text-white">
-            <Shield className="text-blue-600" size={20} /> Admin Control Center
-          </h2>
-          <p className="text-slate-400 text-[9px] uppercase tracking-wider mt-0.5">MongoDB Live Database • Rules, Categories, Users & Flagged Audits</p>
+    <div className="max-w-6xl mx-auto p-3 sm:p-5 animate-in fade-in duration-200 pb-16 select-text text-slate-800 dark:text-slate-200">
+      {/* Floating Admin Toast */}
+      {adminToast && (
+        <div
+          className={`fixed top-16 right-4 z-[1250] px-4 py-2.5 rounded-xl border shadow-lg text-xs font-bold flex items-center gap-2.5 animate-in fade-in slide-in-from-top-2 ${
+            adminToast.type === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-rose-600 text-white border-rose-500'
+          }`}
+        >
+          {adminToast.type === 'success' ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+          <span>{adminToast.text}</span>
+          <button
+            type="button"
+            onClick={() => setAdminToast(null)}
+            className="ml-1 p-0.5 rounded hover:bg-white/20"
+            aria-label="Dismiss notification"
+          >
+            <X size={13} />
+          </button>
         </div>
+      )}
 
-        {/* Small Tabs Menu */}
-        <div className="w-full sm:w-auto flex bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-lg gap-0.5 overflow-x-auto scrollbar-hide no-scrollbar self-stretch sm:self-auto">
-          {(['categories', 'users', 'quizzes', 'reports', 'settings'] as const).map((tab) => {
-            const isActive = activeTab === tab;
-            let label = tab.toUpperCase();
-            if (tab === 'categories') label = `Cats (${categories.length})`;
-            if (tab === 'users') label = `Users (${users.length})`;
-            if (tab === 'quizzes') label = `Quizzes (${quizzes.length})`;
-            if (tab === 'reports') label = `Reports (${reports.length})`;
-            if (tab === 'settings') label = `Rules`;
+      {/* Vibrant Colorful Header Banner */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 p-4 sm:p-6 text-white shadow-xl border border-indigo-500/30 mb-5">
+        <div className="absolute -right-10 -bottom-10 w-48 h-48 rounded-full bg-blue-500/20 blur-3xl pointer-events-none" />
+        <div className="absolute right-32 -top-10 w-40 h-40 rounded-full bg-purple-500/20 blur-2xl pointer-events-none" />
 
-            return (
-              <button
-                key={tab}
-                onClick={() => setActiveTab(tab)}
-                className={`px-2 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all whitespace-nowrap shrink-0 flex items-center gap-1 ${isActive ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'}`}
-              >
-                {tab === 'reports' && <AlertTriangle size={10} className={isActive ? 'text-white' : 'text-rose-500'} />}
-                {label}
-              </button>
-            );
-          })}
+        <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap mb-1">
+              <span className="p-2 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/30">
+                <Shield size={20} />
+              </span>
+              <h2 className="text-lg sm:text-xl font-black uppercase tracking-tight text-white flex items-center gap-2">
+                Admin Control Center
+              </h2>
+              <span className="px-2.5 py-0.5 bg-gradient-to-r from-amber-500 to-orange-500 text-white text-[9px] font-black uppercase tracking-widest rounded-full shadow-xs">
+                Verified Admin
+              </span>
+            </div>
+            <p className="text-slate-300 text-[10px] sm:text-xs font-medium max-w-lg leading-relaxed">
+              Manage live database, multi-tier categories, student users, test rules, AI audit logs & notifications.
+            </p>
+          </div>
+
+          {/* Colorful Navigation Tabs Bar */}
+          <div className="w-full md:w-auto flex bg-slate-900/90 backdrop-blur-md p-1.5 rounded-2xl border border-white/10 gap-1 overflow-x-auto no-scrollbar shadow-inner self-stretch md:self-auto">
+            {(['categories', 'users', 'quizzes', 'reports', 'settings', 'notifications', 'analytics'] as const).map((tab) => {
+              const isActive = activeTab === tab;
+              
+              const tabThemes: Record<string, { active: string; idle: string; icon: React.ReactNode }> = {
+                categories: {
+                  active: 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/30 ring-1 ring-blue-400/30',
+                  idle: 'text-blue-300 hover:bg-blue-950/40 hover:text-white',
+                  icon: <FolderPlus size={12} />
+                },
+                users: {
+                  active: 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-500/30 ring-1 ring-emerald-400/30',
+                  idle: 'text-emerald-300 hover:bg-emerald-950/40 hover:text-white',
+                  icon: <Users size={12} />
+                },
+                quizzes: {
+                  active: 'bg-gradient-to-r from-violet-600 to-purple-600 text-white shadow-md shadow-purple-500/30 ring-1 ring-purple-400/30',
+                  idle: 'text-purple-300 hover:bg-purple-950/40 hover:text-white',
+                  icon: <BookOpen size={12} />
+                },
+                reports: {
+                  active: 'bg-gradient-to-r from-rose-600 to-pink-600 text-white shadow-md shadow-rose-500/30 ring-1 ring-rose-400/30',
+                  idle: 'text-rose-300 hover:bg-rose-950/40 hover:text-white',
+                  icon: <AlertTriangle size={12} />
+                },
+                settings: {
+                  active: 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-md shadow-amber-500/30 ring-1 ring-amber-400/30',
+                  idle: 'text-amber-300 hover:bg-amber-950/40 hover:text-white',
+                  icon: <Sliders size={12} />
+                },
+                notifications: {
+                  active: 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-md shadow-cyan-500/30 ring-1 ring-cyan-400/30',
+                  idle: 'text-cyan-300 hover:bg-cyan-950/40 hover:text-white',
+                  icon: <BellIcon size={12} />
+                },
+                analytics: {
+                  active: 'bg-gradient-to-r from-fuchsia-600 to-pink-600 text-white shadow-md shadow-fuchsia-500/30 ring-1 ring-fuchsia-400/30',
+                  idle: 'text-fuchsia-300 hover:bg-fuchsia-950/40 hover:text-white',
+                  icon: <Trophy size={12} />
+                }
+              };
+
+              const theme = tabThemes[tab];
+              let countBadge = null;
+              if (tab === 'categories') countBadge = categories.length;
+              if (tab === 'users') countBadge = users.length;
+              if (tab === 'quizzes') countBadge = quizzes.length;
+              if (tab === 'reports') countBadge = reports.length;
+
+              return (
+                <button
+                  key={tab}
+                  onClick={() => setActiveTab(tab)}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer active:scale-95 ${
+                    isActive ? theme.active : theme.idle
+                  }`}
+                >
+                  {theme.icon}
+                  <span>{tab}</span>
+                  {countBadge !== null && (
+                    <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-bold ${
+                      isActive ? 'bg-white/25 text-white' : 'bg-white/10 text-slate-300'
+                    }`}>
+                      {countBadge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Mini Stats Summary Bar */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 p-2.5 rounded-xl shadow-2xs flex items-center gap-2">
-          <div className="w-7 h-7 bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 rounded-lg flex items-center justify-center shrink-0">
-            <Users size={14} />
+      {/* Vibrant Colorful Stats Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+        {/* Card 1: Users */}
+        <div className="bg-gradient-to-br from-blue-500/10 via-indigo-500/5 to-transparent dark:from-blue-950/40 dark:via-indigo-950/20 dark:to-transparent border border-blue-500/30 dark:border-blue-800/50 p-3.5 rounded-2xl shadow-sm flex items-center gap-3 relative overflow-hidden group hover:border-blue-400 transition-all">
+          <div className="w-10 h-10 bg-gradient-to-tr from-blue-600 to-indigo-600 text-white rounded-xl flex items-center justify-center shrink-0 shadow-md shadow-blue-500/20 group-hover:scale-110 transition-transform">
+            <Users size={18} />
           </div>
           <div>
-            <div className="text-xs font-black text-slate-900 dark:text-white leading-tight">{users.length}</div>
-            <div className="text-[8px] uppercase tracking-widest text-slate-400 font-bold whitespace-nowrap">Live Users</div>
+            <div className="text-base font-black text-slate-900 dark:text-white leading-none mb-0.5">{users.length}</div>
+            <div className="text-[9px] uppercase tracking-widest text-blue-600 dark:text-blue-400 font-extrabold">Registered Users</div>
           </div>
         </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 p-2.5 rounded-xl shadow-2xs flex items-center gap-2">
-          <div className="w-7 h-7 bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 rounded-lg flex items-center justify-center shrink-0">
-            <BookOpen size={14} />
+
+        {/* Card 2: Quizzes */}
+        <div className="bg-gradient-to-br from-purple-500/10 via-violet-500/5 to-transparent dark:from-purple-950/40 dark:via-violet-950/20 dark:to-transparent border border-purple-500/30 dark:border-purple-800/50 p-3.5 rounded-2xl shadow-sm flex items-center gap-3 relative overflow-hidden group hover:border-purple-400 transition-all">
+          <div className="w-10 h-10 bg-gradient-to-tr from-purple-600 to-violet-600 text-white rounded-xl flex items-center justify-center shrink-0 shadow-md shadow-purple-500/20 group-hover:scale-110 transition-transform">
+            <BookOpen size={18} />
           </div>
           <div>
-            <div className="text-xs font-black text-slate-900 dark:text-white leading-tight">{quizzes.length}</div>
-            <div className="text-[8px] uppercase tracking-widest text-slate-400 font-bold whitespace-nowrap">Cloud Quizzes</div>
+            <div className="text-base font-black text-slate-900 dark:text-white leading-none mb-0.5">{quizzes.length}</div>
+            <div className="text-[9px] uppercase tracking-widest text-purple-600 dark:text-purple-400 font-extrabold">Cloud Tests</div>
           </div>
         </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 p-2.5 rounded-xl shadow-2xs flex items-center gap-2">
-          <div className="w-7 h-7 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 rounded-lg flex items-center justify-center shrink-0">
-            <Trophy size={14} />
+
+        {/* Card 3: Categories */}
+        <div className="bg-gradient-to-br from-emerald-500/10 via-teal-500/5 to-transparent dark:from-emerald-950/40 dark:via-teal-950/20 dark:to-transparent border border-emerald-500/30 dark:border-emerald-800/50 p-3.5 rounded-2xl shadow-sm flex items-center gap-3 relative overflow-hidden group hover:border-emerald-400 transition-all">
+          <div className="w-10 h-10 bg-gradient-to-tr from-emerald-600 to-teal-600 text-white rounded-xl flex items-center justify-center shrink-0 shadow-md shadow-emerald-500/20 group-hover:scale-110 transition-transform">
+            <Trophy size={18} />
           </div>
           <div>
-            <div className="text-xs font-black text-slate-900 dark:text-white leading-tight">{categories.length}</div>
-            <div className="text-[8px] uppercase tracking-widest text-slate-400 font-bold whitespace-nowrap">Categories</div>
+            <div className="text-base font-black text-slate-900 dark:text-white leading-none mb-0.5">{categories.length}</div>
+            <div className="text-[9px] uppercase tracking-widest text-emerald-600 dark:text-emerald-400 font-extrabold">Categories</div>
           </div>
         </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 p-2.5 rounded-xl shadow-2xs flex items-center gap-2">
-          <div className="w-7 h-7 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 rounded-lg flex items-center justify-center shrink-0">
-            <AlertTriangle size={14} />
+
+        {/* Card 4: Reports */}
+        <div className="bg-gradient-to-br from-rose-500/10 via-pink-500/5 to-transparent dark:from-rose-950/40 dark:via-pink-950/20 dark:to-transparent border border-rose-500/30 dark:border-rose-800/50 p-3.5 rounded-2xl shadow-sm flex items-center gap-3 relative overflow-hidden group hover:border-rose-400 transition-all">
+          <div className="w-10 h-10 bg-gradient-to-tr from-rose-600 to-pink-600 text-white rounded-xl flex items-center justify-center shrink-0 shadow-md shadow-rose-500/20 group-hover:scale-110 transition-transform">
+            <AlertTriangle size={18} />
           </div>
           <div>
-            <div className="text-xs font-black text-slate-900 dark:text-white leading-tight">{reports.length}</div>
-            <div className="text-[8px] uppercase tracking-widest text-slate-400 font-bold whitespace-nowrap">Reports</div>
+            <div className="text-base font-black text-slate-900 dark:text-white leading-none mb-0.5">{reports.length}</div>
+            <div className="text-[9px] uppercase tracking-widest text-rose-600 dark:text-rose-400 font-extrabold">Audits & Reports</div>
           </div>
         </div>
       </div>
@@ -611,7 +1337,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
       {activeTab === 'categories' && (
         <div className="space-y-3.5">
           {/* Create category box */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 rounded-xl p-3.5 shadow-2xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-2xs">
             <div className="flex items-center justify-between mb-2.5">
               <h3 className="text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
                 <FolderPlus size={13} className="text-blue-500" /> Create Category / Sub-Category
@@ -644,7 +1370,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
               <select
                 value={parentCategoryId}
                 onChange={(e) => setParentCategoryId(e.target.value)}
-                className="sm:col-span-5 px-3 py-2 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-750 dark:text-slate-250 focus:outline-none focus:border-blue-500"
+                className="sm:col-span-5 px-3 py-2 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-500"
               >
                 <option value="">Main Category (Top Level)</option>
                 {mainCategories.map(cat => (
@@ -662,7 +1388,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
           </div>
 
           {/* Categories Grid List with Controls */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 rounded-xl p-3.5 shadow-2xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-2xs">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 mb-3 pb-2 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <h3 className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
@@ -699,7 +1425,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
                 const isAddingSub = addingSubToCatId === cat.id;
 
                 return (
-                  <div key={cat.id} className="p-3 border border-slate-150 dark:border-slate-800 rounded-xl bg-slate-50/40 dark:bg-slate-800/20 space-y-2.5 transition-all hover:border-slate-250 dark:hover:border-slate-750">
+                  <div key={cat.id} className="p-3 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/40 dark:bg-slate-800/20 space-y-2.5 transition-all hover:border-slate-300 dark:hover:border-slate-700">
                     {/* Category Header */}
                     <div className="flex items-center justify-between gap-2">
                       {editingId === cat.id ? (
@@ -738,7 +1464,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
                           <TopicImage 
                             title={cat.name}
                             customUrl={cat.thumbnailUrl} 
-                            className="w-7 h-7 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 shadow-2xs"
+                            className="w-7 h-7 rounded-lg shrink-0"
                           />
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 truncate">
@@ -909,22 +1635,87 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
         </div>
       )}
 
-      {/* TAB CONTENT: USERS */}
+      {/* TAB CONTENT: USERS (ADMIN EXPANDED RIGHTS) */}
       {activeTab === 'users' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 rounded-xl p-3 shadow-2xs">
-          <h3 className="text-[10px] font-bold uppercase tracking-wider mb-2 text-slate-500">Manage Registered Users</h3>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-2xs space-y-3">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <Users size={14} className="text-blue-500" /> User & Student Control (व्यवस्थापक अधिकार)
+              </h3>
+              <p className="text-[10px] text-slate-400 font-medium">Create IDs, edit scores, grant admin roles, or restrict access.</p>
+            </div>
+            
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <button
+                onClick={() => setShowCreateUserModal(true)}
+                className="px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm active:scale-95 transition-all"
+              >
+                <UserPlus size={12} /> Register / Add User (नया जोड़ें)
+              </button>
+              {selectedUsers.length > 0 && (
+                <button 
+                  onClick={handleBulkDeleteUsers}
+                  className="px-2.5 py-1.5 bg-rose-500 text-white rounded-lg text-[9px] font-black uppercase tracking-widest flex items-center gap-1 shadow-sm transition-all"
+                >
+                  <Trash2 size={11} /> Delete ({selectedUsers.length})
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* User Search Input */}
+          <div className="relative">
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={userSearchQuery}
+              onChange={e => { setUserSearchQuery(e.target.value); setUsersPage(1); }}
+              placeholder="Search user by name, email, or Student ID..."
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white outline-none focus:border-blue-500 font-medium"
+            />
+          </div>
+
           <div className="space-y-1.5">
             {paginatedUsers.map(u => (
-              <div key={u.id} className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-2 border border-slate-100 dark:border-slate-800 rounded-lg bg-slate-50/30 dark:bg-slate-800/15 gap-2">
-                <div>
-                  <div className="font-bold text-xs flex items-center gap-1.5">
-                    <span className="text-slate-800 dark:text-slate-100">{u.name || u.email?.split('@')[0] || 'User'}</span>
-                    {u.role === 'admin' && <span className="bg-blue-55 dark:bg-blue-900/60 text-blue-600 dark:text-blue-300 text-[8px] px-1.5 py-0.5 rounded uppercase tracking-widest font-black">Admin</span>}
+              <div key={u.id} className={`flex flex-col sm:flex-row items-start sm:items-center justify-between p-2.5 border rounded-xl transition-all gap-2 ${u.isBanned ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-900/60' : selectedUsers.includes(u.id) ? 'bg-blue-50/50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800' : 'border-slate-100 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-800/15'}`}>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <input 
+                    type="checkbox"
+                    checked={selectedUsers.includes(u.id)}
+                    onChange={(e) => {
+                      if (e.target.checked) setSelectedUsers(prev => [...prev, u.id]);
+                      else setSelectedUsers(prev => prev.filter(id => id !== u.id));
+                    }}
+                    className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs flex items-center gap-1.5">
+                      <span className="text-slate-900 dark:text-slate-100 truncate">{u.name || u.email?.split('@')[0] || 'User'}</span>
+                      {u.role === 'admin' ? (
+                        <span className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-[8px] px-1.5 py-0.2 rounded-full uppercase tracking-wider font-black">
+                          Admin
+                        </span>
+                      ) : (
+                        <span className="bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[8px] px-1.5 py-0.2 rounded uppercase tracking-wider font-bold">
+                          Student
+                        </span>
+                      )}
+                      {u.isBanned && (
+                        <span className="bg-rose-500 text-white text-[8px] px-1.5 py-0.2 rounded font-black uppercase tracking-wider">
+                          Banned
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-400 font-mono truncate flex items-center gap-1.5 mt-0.5">
+                      <span>ID: <strong className="text-blue-600 dark:text-blue-400 font-bold">{u.id}</strong></span>
+                      {u.email && u.email !== `${u.id}@quizflash.app` && <span>• {u.email}</span>}
+                    </div>
                   </div>
-                  <div className="text-[10px] text-slate-400 font-mono leading-tight">{u.email}</div>
                 </div>
 
-                <div className="flex items-center gap-2.5 w-full sm:w-auto justify-between sm:justify-end">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end shrink-0">
+                  {/* Points Edit */}
                   <div className="text-right">
                     {editingUserPts?.id === u.id ? (
                       <div className="flex items-center gap-1">
@@ -932,30 +1723,53 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
                           type="number"
                           value={editingUserPts.points}
                           onChange={(e) => setEditingUserPts({ id: u.id, points: Number(e.target.value) })}
-                          className="w-12 p-0.5 text-[11px] rounded border border-blue-500 bg-transparent font-black text-center"
+                          className="w-14 p-0.5 text-xs rounded border border-blue-500 bg-transparent font-black text-center"
                         />
-                        <button onClick={() => handleUpdatePoints(u.id, editingUserPts.points)} className="text-green-500 hover:bg-green-50 p-0.5 rounded"><Check size={12} /></button>
-                        <button onClick={() => setEditingUserPts(null)} className="text-red-500 hover:bg-red-50 p-0.5 rounded"><X size={12} /></button>
+                        <button onClick={() => handleUpdatePoints(u.id, editingUserPts.points)} className="text-emerald-500 hover:bg-emerald-50 p-1 rounded"><Check size={12} /></button>
+                        <button onClick={() => setEditingUserPts(null)} className="text-rose-500 hover:bg-rose-50 p-1 rounded"><X size={12} /></button>
                       </div>
                     ) : (
-                      <div className="cursor-pointer group flex items-center gap-1 justify-end" onClick={() => setEditingUserPts({ id: u.id, points: u.totalPoints || 0 })}>
-                        <span className="font-black text-blue-600 text-[11px]">{u.totalPoints || 0} pts</span>
+                      <div className="cursor-pointer group flex items-center gap-1 justify-end" onClick={() => setEditingUserPts({ id: u.id, points: u.totalPoints || 0 })} title="Click to edit score">
+                        <span className="font-black text-blue-600 dark:text-blue-400 text-xs">{u.totalPoints || 0} pts</span>
                         <Edit2 size={9} className="opacity-0 group-hover:opacity-100 text-slate-400 transition-opacity" />
                       </div>
                     )}
-                    <div className="text-[8px] uppercase tracking-widest text-slate-400">Score Points</div>
+                    <div className="text-[7px] uppercase tracking-widest text-slate-400">XP Points</div>
                   </div>
 
+                  {/* Actions for User */}
                   <div className="flex items-center gap-1 shrink-0">
                     <button 
+                      onClick={() => setEditingUserModal(u)}
+                      className="px-2 py-1 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-blue-600 dark:text-blue-400 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all flex items-center gap-1"
+                      title="Edit User Profile"
+                    >
+                      <Edit2 size={10} /> Edit
+                    </button>
+                    <button 
                       onClick={() => handleToggleAdmin(u.id, u.role)} 
-                      className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider transition-all border ${u.role === 'admin' ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-600 border-amber-200' : 'bg-slate-100 dark:bg-slate-800 text-slate-650 border-slate-200/50'}`}
+                      className={`px-2 py-1 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all border ${u.role === 'admin' ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-600 border-amber-200' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200/50'}`}
+                      title={u.role === 'admin' ? 'Remove Admin rights' : 'Promote to Admin'}
                     >
                       {u.role === 'admin' ? 'Demote' : 'Make Admin'}
                     </button>
                     <button 
+                      onClick={() => handleToggleBanUser(u)}
+                      className={`p-1.5 rounded-lg text-[9px] transition-all ${u.isBanned ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30'}`}
+                      title={u.isBanned ? 'Unban User' : 'Ban / Restrict User'}
+                    >
+                      <Ban size={12} />
+                    </button>
+                    <button 
+                      onClick={() => handleResetUserStats(u.id)}
+                      className="p-1.5 text-slate-400 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/20 rounded-lg transition-all"
+                      title="Reset Score & Attempts"
+                    >
+                      <RotateCcw size={12} />
+                    </button>
+                    <button 
                       onClick={() => handleDeleteUser(u.id)}
-                      className="p-1 text-slate-400 hover:text-red-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 rounded transition-all"
+                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 rounded-lg transition-all"
                       title="Delete User"
                     >
                       <Trash2 size={12} />
@@ -964,59 +1778,172 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
                 </div>
               </div>
             ))}
-            {users.length === 0 && <p className="text-slate-400 italic py-4 text-center text-xs">No registered users found.</p>}
+            {filteredUsers.length === 0 && <p className="text-slate-400 italic py-6 text-center text-xs">No registered users matched the search.</p>}
           </div>
 
           {/* Pagination */}
-          {renderPagination(activeUsersPage, users.length, setUsersPage)}
+          {renderPagination(activeUsersPage, filteredUsers.length, setUsersPage)}
         </div>
       )}
 
-      {/* TAB CONTENT: QUIZZES */}
+      {/* TAB CONTENT: QUIZZES (ADMIN EXPANDED RIGHTS) */}
       {activeTab === 'quizzes' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 rounded-xl p-3 shadow-2xs">
-          <h3 className="text-[10px] font-bold uppercase tracking-wider mb-1 text-slate-500">Manage Cloud Quizzes</h3>
-          <p className="text-[10px] text-slate-400 mb-2 leading-tight">Assign quizzes to categories so users can easily search and practice them.</p>
-          <div className="space-y-1.5">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-2xs space-y-3">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <BookOpen size={14} className="text-blue-500" /> Full Quiz & Test Management (क्विज संपादन अधिकार)
+              </h3>
+              <p className="text-[10px] text-slate-400 font-medium">Edit title, questions, timer, marks, feature quizzes, or export JSON.</p>
+            </div>
+            {selectedQuizzes.length > 0 && (
+              <button 
+                onClick={handleBulkDeleteQuizzes}
+                className="px-2.5 py-1.5 bg-rose-500 text-white rounded-lg text-[9px] font-black uppercase tracking-widest flex items-center gap-1 shadow-sm transition-all"
+              >
+                <Trash2 size={11} /> Delete Selected ({selectedQuizzes.length})
+              </button>
+            )}
+          </div>
+
+          {/* Quiz Search Input */}
+          <div className="relative">
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={quizSearchQuery}
+              onChange={e => { setQuizSearchQuery(e.target.value); setQuizzesPage(1); }}
+              placeholder="Search quiz by title or ID..."
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white outline-none focus:border-blue-500 font-medium"
+            />
+          </div>
+
+          <div className="space-y-2">
             {paginatedQuizzes.map(q => {
               const availableSubCats = categories.filter(c => c.parentId === q.categoryId);
               return (
-                <div key={q.id} className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-2 border border-slate-100 dark:border-slate-800 rounded-lg bg-slate-50/30 dark:bg-slate-800/15 gap-2">
-                  <div className="min-w-0 flex-1">
-                    <h4 className="font-bold text-xs truncate text-slate-900 dark:text-slate-100">{q.title}</h4>
-                    <p className="text-[9px] text-slate-400 font-medium">{q.questions?.length || 0} MCQs • ID: {String(q.id).slice(0, 8)}...</p>
-                  </div>
+                <div key={q.id} className={`flex flex-col p-3 border rounded-xl transition-all gap-2.5 ${selectedQuizzes.includes(q.id) ? 'bg-blue-50/50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800' : 'border-slate-100 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-800/15'}`}>
+                  
+                  {/* Top Row: Title, Badges, Category */}
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-2.5 flex-1">
+                      <input 
+                        type="checkbox"
+                        checked={selectedQuizzes.includes(q.id)}
+                        onChange={(e) => {
+                          if (e.target.checked) setSelectedQuizzes(prev => [...prev, q.id]);
+                          else setSelectedQuizzes(prev => prev.filter(id => id !== q.id));
+                        }}
+                        className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h4 className="font-bold text-xs text-slate-900 dark:text-slate-100 truncate max-w-sm">{q.title}</h4>
+                          {q.isFeatured && (
+                            <span className="px-1.5 py-0.2 bg-gradient-to-r from-amber-500 to-orange-500 text-white text-[8px] font-black rounded uppercase flex items-center gap-0.5">
+                              <Star size={9} fill="currentColor" /> Featured
+                            </span>
+                          )}
+                          <span className={`px-1.5 py-0.2 rounded text-[8px] font-black uppercase ${q.isPublished === false ? 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400' : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-300/40'}`}>
+                            {q.isPublished === false ? 'Draft' : 'Live'}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                          {q.questions?.length || 0} Questions • Time: {q.timePerQuestion || 0}s/Q • Marks: +{q.positiveMarks || 1}/-{q.negativeMarks || 0.25}
+                        </p>
+                      </div>
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-between sm:justify-end shrink-0">
-                    {/* Main Category Dropdown */}
-                    <select
-                      value={q.categoryId || ''}
-                      onChange={(e) => handleAssignQuizCategory(q.id, e.target.value, '')}
-                      className="px-1.5 py-1 text-[10px] font-bold rounded bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-500"
-                    >
-                      <option value="">-- Main Cat --</option>
-                      {mainCategories.map(c => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
-                      ))}
-                    </select>
-
-                    {/* Sub Category Dropdown */}
-                    {availableSubCats.length > 0 && (
+                    {/* Category selectors */}
+                    <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
                       <select
-                        value={q.subCategoryId || ''}
-                        onChange={(e) => handleAssignQuizCategory(q.id, q.categoryId || '', e.target.value)}
-                        className="px-1.5 py-1 text-[10px] font-bold rounded bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-200 border border-blue-200/40 focus:outline-none focus:border-blue-500"
+                        value={q.categoryId || ''}
+                        onChange={(e) => handleAssignQuizCategory(q.id, e.target.value, '')}
+                        className="px-2 py-1 text-[10px] font-bold rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-500"
                       >
-                        <option value="">-- Sub Cat --</option>
-                        {availableSubCats.map(sub => (
-                          <option key={sub.id} value={sub.id}>{sub.name}</option>
+                        <option value="">-- Main Folder --</option>
+                        {mainCategories.map(c => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
                         ))}
                       </select>
-                    )}
 
+                      {availableSubCats.length > 0 && (
+                        <select
+                          value={q.subCategoryId || ''}
+                          onChange={(e) => handleAssignQuizCategory(q.id, q.categoryId || '', e.target.value)}
+                          className="px-2 py-1 text-[10px] font-bold rounded-lg bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-200 border border-blue-200/40 focus:outline-none focus:border-blue-500"
+                        >
+                          <option value="">-- Sub Folder --</option>
+                          {availableSubCats.map(sub => (
+                            <option key={sub.id} value={sub.id}>{sub.name}</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Bottom Row: Full Admin Action Buttons */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800/80 justify-end">
+                    {/* Edit Details */}
+                    <button
+                      onClick={() => setEditingQuizModal(q)}
+                      className="px-2.5 py-1 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-blue-600 dark:text-blue-400 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all flex items-center gap-1"
+                      title="Edit Quiz title, rules, and categories"
+                    >
+                      <Edit2 size={10} /> Edit Details
+                    </button>
+
+                    {/* Inspect Questions */}
+                    <button
+                      onClick={() => setInspectingQuizQuestions(q)}
+                      className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-600 dark:text-indigo-400 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all flex items-center gap-1"
+                      title="Inspect and edit questions inside this quiz"
+                    >
+                      <HelpCircle size={10} /> Questions ({q.questions?.length || 0})
+                    </button>
+
+                    {/* Toggle Featured */}
+                    <button
+                      onClick={() => handleToggleFeaturedQuiz(q.id, q.isFeatured)}
+                      className={`px-2 py-1 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all flex items-center gap-1 border ${q.isFeatured ? 'bg-amber-500 text-white border-amber-600' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'}`}
+                      title={q.isFeatured ? 'Unpin from Featured' : 'Pin to Featured Section'}
+                    >
+                      <Star size={10} fill={q.isFeatured ? 'currentColor' : 'none'} />
+                      <span>{q.isFeatured ? 'Featured' : 'Pin'}</span>
+                    </button>
+
+                    {/* Toggle Status (Live / Draft) */}
+                    <button
+                      onClick={() => handleTogglePublishQuiz(q.id, q.isPublished !== false)}
+                      className="px-2 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all flex items-center gap-1"
+                      title={q.isPublished === false ? 'Publish Quiz' : 'Set to Draft'}
+                    >
+                      {q.isPublished === false ? <Eye size={10} /> : <EyeOff size={10} />}
+                      <span>{q.isPublished === false ? 'Publish' : 'Hide'}</span>
+                    </button>
+
+                    {/* Clone / Duplicate */}
+                    <button
+                      onClick={() => handleDuplicateQuiz(q)}
+                      className="px-2 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all flex items-center gap-1"
+                      title="Duplicate this Quiz"
+                    >
+                      <Copy size={10} /> Clone
+                    </button>
+
+                    {/* Export JSON */}
+                    <button
+                      onClick={() => handleExportQuizJson(q)}
+                      className="px-2 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all flex items-center gap-1"
+                      title="Download Quiz JSON"
+                    >
+                      <Download size={10} /> JSON
+                    </button>
+
+                    {/* Delete Quiz */}
                     <button 
                       onClick={() => handleDeleteQuiz(q.id)}
-                      className="p-1 text-slate-400 hover:text-red-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 rounded transition-colors"
+                      className="p-1 text-slate-400 hover:text-red-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 rounded-lg transition-colors"
                       title="Delete Quiz"
                     >
                       <Trash2 size={12} />
@@ -1025,17 +1952,17 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
                 </div>
               );
             })}
-            {quizzes.length === 0 && <p className="text-slate-400 italic py-4 text-center text-xs">No cloud quizzes published yet.</p>}
+            {filteredQuizzes.length === 0 && <p className="text-slate-400 italic py-6 text-center text-xs">No cloud quizzes matched the search.</p>}
           </div>
 
           {/* Pagination */}
-          {renderPagination(activeQuizzesPage, quizzes.length, setQuizzesPage)}
+          {renderPagination(activeQuizzesPage, filteredQuizzes.length, setQuizzesPage)}
         </div>
       )}
 
       {/* TAB CONTENT: SETTINGS (QUIZ RULES) */}
       {activeTab === 'settings' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 rounded-xl p-3 shadow-2xs space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-2xs space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
             <div>
               <h3 className="text-xs font-black uppercase tracking-wider flex items-center gap-1 text-slate-900 dark:text-white">
@@ -1044,7 +1971,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
               <p className="text-[10px] text-slate-400 font-medium">Set global rules for positive marks, penalty indices, and limits.</p>
             </div>
             {saveSuccess && (
-              <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 font-bold text-[9px] border border-emerald-250 animate-pulse">
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 font-bold text-[9px] border border-emerald-250">
                 <CheckCircle2 size={10} /> Saved!
               </div>
             )}
@@ -1052,7 +1979,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {/* Positive Marks per Question */}
-            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-150/80 space-y-1">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 space-y-1">
               <label className="block text-[10px] font-black uppercase tracking-wider text-slate-650 dark:text-slate-200 flex items-center gap-1">
                 <Target size={11} className="text-emerald-500" /> Correct Ans (+ Marks)
               </label>
@@ -1068,7 +1995,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
             </div>
 
             {/* Negative Marks per Wrong Question */}
-            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-150/80 space-y-1">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 space-y-1">
               <label className="block text-[10px] font-black uppercase tracking-wider text-slate-650 dark:text-slate-200 flex items-center gap-1">
                 <X size={11} className="text-rose-500" /> Incorrect Ans (- Penalty)
               </label>
@@ -1084,7 +2011,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
             </div>
 
             {/* Time Limit per Question */}
-            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-150/80 space-y-1">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 space-y-1">
               <label className="block text-[10px] font-black uppercase tracking-wider text-slate-650 dark:text-slate-200 flex items-center gap-1">
                 <Timer size={11} className="text-blue-500" /> Timer limit (Seconds)
               </label>
@@ -1109,6 +2036,182 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
               <Save size={12} /> {savingSettings ? 'Saving...' : 'Save Configuration'}
             </button>
           </div>
+
+          <div className="mt-8 pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+            <div>
+              <h3 className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
+                <Trash2 size={13} className="text-rose-500" /> Database Cleanup Tools (Pro Rights)
+              </h3>
+              <p className="text-[9px] text-slate-400 font-medium">Use these only if you want to wipe cloud data. This will not affect your phone memory unless you sync.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+              <button 
+                onClick={handleClearAllCategories}
+                className="py-3 bg-rose-50 dark:bg-rose-950/20 hover:bg-rose-100 dark:hover:bg-rose-900/30 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all shadow-sm flex items-center justify-center gap-2"
+              >
+                <FolderMinus size={14} /> Clear All Categories
+              </button>
+              <button 
+                onClick={handleClearAllQuizzes}
+                className="py-3 bg-rose-50 dark:bg-rose-950/20 hover:bg-rose-100 dark:hover:bg-rose-900/30 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all shadow-sm flex items-center justify-center gap-2"
+              >
+                <Trash2 size={14} /> Clear All Cloud Quizzes
+              </button>
+            </div>
+
+            {/* FULL SYSTEM BACKUP & RESTORE */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <Database size={13} className="text-emerald-500" /> Full System Backup & Restore (बैकअप व रिस्टोर)
+                  </h4>
+                  <p className="text-[9px] text-slate-400 font-medium">Download complete snapshot of quizzes, categories, and users.</p>
+                </div>
+                {backupExportSuccess && (
+                  <span className="text-[9px] font-bold text-emerald-500">Backup Saved</span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <button
+                  onClick={handleExportDatabaseBackup}
+                  className="py-2.5 bg-emerald-50 dark:bg-emerald-950/30 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all shadow-sm flex items-center justify-center gap-2"
+                >
+                  <Download size={13} /> Export Backup (.json)
+                </button>
+                <label className="py-2.5 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer">
+                  <FileUp size={13} /> Restore Backup (.json)
+                  <input type="file" accept=".json" onChange={handleImportDatabaseBackup} className="hidden" />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB CONTENT: NOTIFICATIONS */}
+      {activeTab === 'notifications' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-2xs space-y-4">
+          <div>
+            <h3 className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
+              <BellIcon size={13} className="text-blue-500" /> Send Notification to Users
+            </h3>
+            <p className="text-[9px] text-slate-400 font-medium">Broadcast announcements, updates, or specific alerts.</p>
+          </div>
+
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 ml-1">Notification Title</label>
+                <input 
+                  type="text" 
+                  value={notifTitle}
+                  onChange={(e) => setNotifTitle(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold focus:border-blue-500 outline-none"
+                  placeholder="e.g. New Quiz Added!"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 ml-1">Type</label>
+                <select 
+                  value={notifType}
+                  onChange={(e) => setNotifType(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold focus:border-blue-500 outline-none"
+                >
+                  <option value="info">Information (Blue)</option>
+                  <option value="success">Success (Green)</option>
+                  <option value="warning">Warning (Yellow)</option>
+                  <option value="global">Global Alert (Red)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 ml-1">Target Audience</label>
+              <select 
+                value={notifTarget}
+                onChange={(e) => setNotifTarget(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold focus:border-blue-500 outline-none"
+              >
+                <option value="all">All Registered Users</option>
+                {users.map(u => (
+                  <option key={u.id} value={u.id}>{u.name} ({u.email})</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 ml-1">Message Content</label>
+              <textarea 
+                value={notifMessage}
+                onChange={(e) => setNotifMessage(e.target.value)}
+                rows={3}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold focus:border-blue-500 outline-none resize-none"
+                placeholder="Type your message here..."
+              ></textarea>
+            </div>
+
+            <button 
+              onClick={handleSendNotification}
+              disabled={isSendingNotif || !notifTitle.trim() || !notifMessage.trim()}
+              className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-sm transition-all active:scale-98"
+            >
+              {isSendingNotif ? <RefreshCcw size={14} className="animate-spin" /> : <Send size={14} />}
+              SEND NOTIFICATION
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB CONTENT: ANALYTICS (ONLINE USERS) */}
+      {activeTab === 'analytics' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-2xs space-y-4">
+          <div>
+            <h3 className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
+              <Users size={13} className="text-emerald-500" /> User Presence & Engagement
+            </h3>
+            <p className="text-[9px] text-slate-400 font-medium">Real-time view of users who were active recently.</p>
+          </div>
+
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 gap-2">
+              {users.sort((a, b) => (b.lastActive || 0) - (a.lastActive || 0)).map(u => {
+                const isActiveNow = (Date.now() - (u.lastActive || 0)) < 300000; // 5 mins
+                return (
+                  <div key={u.id} className="flex items-center justify-between p-2.5 border border-slate-100 dark:border-slate-800 rounded-lg bg-slate-50/40 dark:bg-slate-800/20">
+                    <div className="flex items-center gap-3">
+                      <div className="relative">
+                        <div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[10px] font-black text-slate-500">
+                          {u.name?.charAt(0).toUpperCase() || 'U'}
+                        </div>
+                        {isActiveNow && (
+                          <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 border-2 border-white dark:border-slate-900 rounded-full"></div>
+                        )}
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          {u.name}
+                          {isActiveNow && <span className="text-[7px] bg-emerald-500 text-white px-1 rounded-full uppercase tracking-tighter">Live</span>}
+                        </div>
+                        <div className="text-[8px] text-slate-400 font-bold uppercase tracking-wider">{u.email}</div>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[9px] font-black text-slate-600 dark:text-slate-400 uppercase">
+                        Last Active: {u.lastActive ? new Date(u.lastActive).toLocaleTimeString() : 'Never'}
+                      </div>
+                      <div className="text-[8px] text-slate-400 font-bold uppercase tracking-tighter">
+                        {u.totalPoints || 0} XP Earned
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {users.length === 0 && (
+                <div className="text-center py-6 text-[10px] text-slate-400 font-bold uppercase italic">No users found in database</div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1126,7 +2229,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
           </div>
 
           {reports.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 rounded-xl p-6 text-center shadow-2xs">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-center shadow-2xs">
               <div className="w-10 h-10 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mx-auto mb-2">
                 <CheckCircle2 size={20} />
               </div>
@@ -1138,7 +2241,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
               {paginatedReports.map((report) => (
                 <div 
                   key={report.id} 
-                  className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 rounded-xl p-3 shadow-2xs relative overflow-hidden"
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-2xs relative overflow-hidden"
                 >
                   <div className="absolute top-0 left-0 w-1 h-full bg-rose-500"></div>
 
@@ -1152,7 +2255,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
                         </div>
                         <button 
                           onClick={cancelEditingReport}
-                          className="p-0.5 hover:bg-slate-150 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-slate-600 transition-all"
+                          className="p-0.5 hover:bg-slate-200 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-slate-600 transition-all"
                         >
                           <X size={14} />
                         </button>
@@ -1304,7 +2407,7 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
 
                       {/* Explanation box */}
                       {report.explanation && (
-                        <div className="bg-slate-50 dark:bg-slate-800/10 border border-slate-150 dark:border-slate-800/50 rounded-lg p-2 text-[10px] text-slate-500 dark:text-slate-400">
+                        <div className="bg-slate-50 dark:bg-slate-800/10 border border-slate-200 dark:border-slate-800/50 rounded-lg p-2 text-[10px] text-slate-500 dark:text-slate-400">
                           <span className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[8px] block mb-0.5">Explanation:</span>
                           <p className="whitespace-pre-wrap break-words">{report.explanation}</p>
                         </div>
@@ -1318,6 +2421,481 @@ export default function AdminPanel({ categories: externalCategories, onCategorie
 
           {/* Pagination */}
           {renderPagination(activeReportsPage, reports.length, setReportsPage, 4)}
+        </div>
+      )}
+      {/* MODAL 1: EDIT QUIZ DETAILS */}
+      {editingQuizModal && (
+        <div className="fixed inset-0 z-[1100] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-[2rem] shadow-2xl border border-slate-200 dark:border-slate-800 p-6 relative animate-in zoom-in-95 duration-200 space-y-4 max-h-[90vh] overflow-y-auto custom-scrollbar">
+            <button onClick={() => setEditingQuizModal(null)} className="absolute top-5 right-5 text-slate-400 hover:text-rose-500 p-1">
+              <X size={18} />
+            </button>
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-blue-50 dark:bg-blue-950/40 text-blue-600 rounded-xl">
+                <Edit2 size={18} />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white uppercase tracking-tight">Edit Quiz Details</h3>
+                <p className="text-[10px] text-slate-400 font-mono">ID: {editingQuizModal.id}</p>
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-2">
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Quiz Title</label>
+                <input 
+                  type="text" 
+                  value={editingQuizModal.title || ''} 
+                  onChange={e => setEditingQuizModal({ ...editingQuizModal, title: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Description / Topic Details</label>
+                <textarea 
+                  rows={2}
+                  value={editingQuizModal.description || ''} 
+                  onChange={e => setEditingQuizModal({ ...editingQuizModal, description: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Main Category</label>
+                  <select 
+                    value={editingQuizModal.categoryId || ''} 
+                    onChange={e => setEditingQuizModal({ ...editingQuizModal, categoryId: e.target.value, subCategoryId: '' })}
+                    className="w-full px-2 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 outline-none focus:border-blue-500"
+                  >
+                    <option value="">-- No Category --</option>
+                    {mainCategories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Sub-Category</label>
+                  <select 
+                    value={editingQuizModal.subCategoryId || ''} 
+                    onChange={e => setEditingQuizModal({ ...editingQuizModal, subCategoryId: e.target.value })}
+                    className="w-full px-2 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 outline-none focus:border-blue-500"
+                  >
+                    <option value="">-- No Subcategory --</option>
+                    {categories.filter(c => c.parentId === editingQuizModal.categoryId).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">Time Limit (Sec)</label>
+                  <input 
+                    type="number" 
+                    value={editingQuizModal.timePerQuestion || 0} 
+                    onChange={e => setEditingQuizModal({ ...editingQuizModal, timePerQuestion: Number(e.target.value) })}
+                    className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-black text-center"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">Correct (+ Marks)</label>
+                  <input 
+                    type="number" 
+                    step="0.25"
+                    value={editingQuizModal.positiveMarks || 1} 
+                    onChange={e => setEditingQuizModal({ ...editingQuizModal, positiveMarks: Number(e.target.value) })}
+                    className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-black text-center text-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">Penalty (- Penalty)</label>
+                  <input 
+                    type="number" 
+                    step="0.25"
+                    value={editingQuizModal.negativeMarks || 0.25} 
+                    onChange={e => setEditingQuizModal({ ...editingQuizModal, negativeMarks: Number(e.target.value) })}
+                    className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-black text-center text-rose-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold">
+                  <input 
+                    type="checkbox" 
+                    checked={editingQuizModal.isFeatured || false} 
+                    onChange={e => setEditingQuizModal({ ...editingQuizModal, isFeatured: e.target.checked })}
+                    className="w-4 h-4 rounded text-amber-500"
+                  />
+                  <span>Pin as Featured Quiz</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold">
+                  <input 
+                    type="checkbox" 
+                    checked={editingQuizModal.isPublished !== false} 
+                    onChange={e => setEditingQuizModal({ ...editingQuizModal, isPublished: e.target.checked })}
+                    className="w-4 h-4 rounded text-blue-500"
+                  />
+                  <span>Published / Live</span>
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  onClick={() => setEditingQuizModal(null)}
+                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold uppercase tracking-wider"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handleSaveQuizModal}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-sm flex items-center gap-1.5"
+                >
+                  <Save size={13} /> Save Changes
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: INSPECT & EDIT ALL QUESTIONS OF A QUIZ */}
+      {inspectingQuizQuestions && (
+        <div className="fixed inset-0 z-[1100] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-3xl rounded-[2rem] shadow-2xl border border-slate-200 dark:border-slate-800 p-6 relative animate-in zoom-in-95 duration-200 space-y-4 max-h-[92vh] flex flex-col">
+            <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800 shrink-0 gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-black text-slate-900 dark:text-white uppercase tracking-tight flex items-center gap-2 truncate">
+                  <HelpCircle size={18} className="text-indigo-500 shrink-0" />
+                  <span>Question Manager ({inspectingQuizQuestions.questions?.length || 0} Questions)</span>
+                </h3>
+                <p className="text-[10px] text-slate-400 font-bold uppercase truncate max-w-md">{inspectingQuizQuestions.title}</p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleAddNewQuestionToInspectedQuiz}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-black uppercase tracking-wider flex items-center gap-1 shadow-xs transition-all active:scale-95"
+                >
+                  <Plus size={13} /> + Add Question
+                </button>
+                <button onClick={() => { setInspectingQuizQuestions(null); setEditingQuestionIdx(null); }} className="text-slate-400 hover:text-rose-500 p-1">
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-y-auto space-y-3 flex-1 pr-1 custom-scrollbar">
+              {inspectingQuizQuestions.questions?.map((q: any, idx: number) => {
+                return (
+                  <div key={idx} className="p-3.5 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white font-black text-[9px] uppercase tracking-wider">
+                          Q{idx + 1}
+                        </span>
+                        {q.questionHindi && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 font-black text-[8px] uppercase tracking-wider border border-amber-500/20">
+                            Bilingual (Hindi + English)
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingQuestionModalData({ question: q, index: idx, quiz: inspectingQuizQuestions })}
+                          className="px-2.5 py-1 bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/40 border border-slate-200 dark:border-slate-700 rounded-lg text-[10px] font-black text-blue-600 dark:text-blue-400 flex items-center gap-1 transition-all shadow-2xs"
+                        >
+                          <Edit2 size={11} /> Edit Question & Options
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteQuestionFromInspectedQuiz(idx)}
+                          className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-colors"
+                          title="Delete Question"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100">{q.question}</p>
+                      {q.questionHindi && (
+                        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">{q.questionHindi}</p>
+                      )}
+                      <div className="grid grid-cols-2 gap-1.5 mt-2 text-[10.5px]">
+                        {q.options?.map((opt: string, optI: number) => {
+                          const isCorrect = optI === (q.correctAnswerIndex ?? 0);
+                          return (
+                            <div 
+                              key={optI} 
+                              className={`p-1.5 rounded-lg border flex items-center gap-1.5 truncate ${
+                                isCorrect 
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold' 
+                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              <span className="font-black text-[9px] uppercase">{String.fromCharCode(65 + optI)}.</span>
+                              <span className="truncate">{opt}</span>
+                              {isCorrect && <Check size={11} className="ml-auto text-emerald-600 shrink-0" />}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {q.explanation && (
+                        <div className="mt-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                          <span className="font-bold text-purple-600 dark:text-purple-400">Explanation: </span>
+                          {q.explanation}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: REGISTER / ADD NEW USER */}
+      {showCreateUserModal && (
+        <div className="fixed inset-0 z-[1100] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-200">
+          <form onSubmit={handleCreateUserSubmit} className="bg-white dark:bg-slate-900 w-full max-w-md rounded-[2rem] shadow-2xl border border-slate-200 dark:border-slate-800 p-6 relative animate-in zoom-in-95 duration-200 space-y-4">
+            <button type="button" onClick={() => setShowCreateUserModal(false)} className="absolute top-5 right-5 text-slate-400 hover:text-rose-500 p-1">
+              <X size={18} />
+            </button>
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-blue-50 dark:bg-blue-950/40 text-blue-600 rounded-xl">
+                <UserPlus size={18} />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white uppercase tracking-tight">Register New User / Student</h3>
+                <p className="text-[10px] text-slate-400 font-medium">Create a custom ID for student same-ID login.</p>
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-2">
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">User / Student ID (Required)</label>
+                <input 
+                  type="text" 
+                  value={newUserId} 
+                  onChange={e => setNewUserId(e.target.value)}
+                  placeholder="e.g. STUDENT_101 or 9876543210"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Student Full Name</label>
+                <input 
+                  type="text" 
+                  value={newUserName} 
+                  onChange={e => setNewUserName(e.target.value)}
+                  placeholder="e.g. Rahul Verma"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">System Role</label>
+                  <select 
+                    value={newUserRole} 
+                    onChange={e => setNewUserRole(e.target.value as any)}
+                    className="w-full px-2 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold"
+                  >
+                    <option value="user">Student (User)</option>
+                    <option value="admin">System Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Starting Points</label>
+                  <input 
+                    type="number" 
+                    value={newUserPoints} 
+                    onChange={e => setNewUserPoints(Number(e.target.value))}
+                    className="w-full px-2 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-center"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateUserModal(false)}
+                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold uppercase tracking-wider"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-sm"
+                >
+                  Create & Register User
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 4: EDIT USER MODAL */}
+      {editingUserModal && (
+        <div className="fixed inset-0 z-[1100] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-[2rem] shadow-2xl border border-slate-200 dark:border-slate-800 p-6 relative animate-in zoom-in-95 duration-200 space-y-4">
+            <button onClick={() => setEditingUserModal(null)} className="absolute top-5 right-5 text-slate-400 hover:text-rose-500 p-1">
+              <X size={18} />
+            </button>
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-blue-50 dark:bg-blue-950/40 text-blue-600 rounded-xl">
+                <Edit2 size={18} />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white uppercase tracking-tight">Edit User Profile</h3>
+                <p className="text-[10px] text-slate-400 font-mono">ID: {editingUserModal.id}</p>
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-2">
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Display Name</label>
+                <input 
+                  type="text" 
+                  value={editingUserModal.name || ''} 
+                  onChange={e => setEditingUserModal({ ...editingUserModal, name: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Email / Alias</label>
+                <input 
+                  type="text" 
+                  value={editingUserModal.email || ''} 
+                  onChange={e => setEditingUserModal({ ...editingUserModal, email: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Role</label>
+                  <select 
+                    value={editingUserModal.role || 'user'} 
+                    onChange={e => setEditingUserModal({ ...editingUserModal, role: e.target.value })}
+                    className="w-full px-2 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold"
+                  >
+                    <option value="user">Student (User)</option>
+                    <option value="admin">System Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Points (XP)</label>
+                  <input 
+                    type="number" 
+                    value={editingUserModal.totalPoints || 0} 
+                    onChange={e => setEditingUserModal({ ...editingUserModal, totalPoints: Number(e.target.value) })}
+                    className="w-full px-2 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold text-center"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-1">
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-rose-600 dark:text-rose-400">
+                  <input 
+                    type="checkbox" 
+                    checked={editingUserModal.isBanned || false} 
+                    onChange={e => setEditingUserModal({ ...editingUserModal, isBanned: e.target.checked })}
+                    className="w-4 h-4 rounded text-rose-600"
+                  />
+                  <span>Ban / Restrict this user account</span>
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingUserModal(null)}
+                  className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold uppercase tracking-wider"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveUserModal}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-sm flex items-center gap-1.5"
+                >
+                  <Save size={13} /> Save User
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* QUESTION & OPTIONS RICH MODAL */}
+      {editingQuestionModalData && (
+        <QuestionEditorModal
+          isOpen={!!editingQuestionModalData}
+          onClose={() => setEditingQuestionModalData(null)}
+          question={editingQuestionModalData.question}
+          questionIndex={editingQuestionModalData.index}
+          quizId={editingQuestionModalData.quiz?.id}
+          quizTitle={editingQuestionModalData.quiz?.title}
+          onSave={(updatedQ) => {
+            handleSaveInspectedQuestion(editingQuestionModalData.index, updatedQ);
+          }}
+          isDarkMode={false}
+        />
+      )}
+
+      {/* IN-APP CONFIRMATION DIALOG (Replaces browser confirm popups) */}
+      {pendingConfirm && (
+        <div className="fixed inset-0 z-[1200] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                pendingConfirm.isDanger
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+              }`}>
+                <AlertTriangle size={18} />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-sm font-black text-slate-900 dark:text-white">{pendingConfirm.title}</h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  {pendingConfirm.message}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const fn = pendingConfirm.onConfirm;
+                  setPendingConfirm(null);
+                  await fn();
+                }}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-black shadow-sm transition-colors ${
+                  pendingConfirm.isDanger
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : 'bg-blue-600 hover:bg-blue-500'
+                }`}
+              >
+                {pendingConfirm.confirmLabel || 'Confirm'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

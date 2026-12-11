@@ -3,7 +3,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     
-    // Function to check if the user is signed in
+    // Function to check if the user is authenticated
     function isAuthenticated() {
       return request.auth != null;
     }
@@ -45,6 +45,25 @@ service cloud.firestore {
       allow read: if true;
       // Only admins can update settings
       allow write: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      // Anyone can read broadcast notifications
+      allow read: if true;
+      // Only admins can write
+      allow write: if isAdmin();
+    }
+
+    match /reports/{reportId} {
+      // Any authenticated user can submit a report
+      allow create: if isAuthenticated();
+      // Only admins can view and manage reports
+      allow read, update, delete: if isAdmin();
+    }
+
+    // Default deny for unmapped documents
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import { Languages, Sparkles, CheckCircle2, AlertCircle, Loader2, Globe, RefreshCw, X, ArrowRight } from 'lucide-react';
 import { Quiz, Question, StoredQuiz } from '../types';
-import { translateQuizWithAi } from '../services/geminiService';
+import { translateQuestionWithAi } from '../services/geminiService';
 
 interface AiTranslateModalProps {
   isOpen: boolean;
   onClose: () => void;
   quiz: Quiz | StoredQuiz | null;
-  onQuizTranslated: (updatedQuiz: any) => void;
+  onQuizTranslated: (updatedQuiz: any, isComplete?: boolean) => void;
   isDarkMode: boolean;
 }
 
@@ -23,35 +23,55 @@ export const AiTranslateModal: React.FC<AiTranslateModalProps> = ({
   const [progress, setProgress] = useState<{ current: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const cancelRef = React.useRef(false);
 
   if (!isOpen || !quiz) return null;
+
+  const handleClose = () => {
+    cancelRef.current = true;
+    onClose();
+  };
 
   const totalQuestions = quiz.questions?.length || 0;
   const questionsAlreadyWithHindi = quiz.questions?.filter(q => Boolean(q.questionHindi)).length || 0;
 
   const handleStartTranslation = async () => {
     try {
+      cancelRef.current = false;
       setIsTranslating(true);
       setError(null);
       setSuccess(false);
       setProgress({ current: 0, total: totalQuestions });
 
-      const translatedQuestions = await translateQuizWithAi(
-        quiz.questions,
-        targetLang,
-        (current, total) => {
-          setProgress({ current, total });
+      let currentQuizState = { ...quiz };
+
+      for (let i = 0; i < quiz.questions.length; i++) {
+        if (cancelRef.current) break;
+        const q = quiz.questions[i];
+        
+        // Skip if already translated
+        if (targetLang === 'Hindi' && q.questionHindi && q.questionHindi !== q.question) {
+           setProgress({ current: i + 1, total: totalQuestions });
+           continue; 
         }
-      );
 
-      const updatedQuiz = {
-        ...quiz,
-        questions: translatedQuestions,
-        language: 'Bilingual (Hindi/English)',
-        lastTranslatedAt: Date.now()
-      };
+        const translatedQ = await translateQuestionWithAi(q, targetLang);
+        
+        currentQuizState = {
+          ...currentQuizState,
+          questions: currentQuizState.questions.map((existingQ, idx) => 
+            idx === i ? translatedQ : existingQ
+          ),
+          language: 'Bilingual (Hindi/English)',
+          lastTranslatedAt: Date.now()
+        };
+        
+        // Save progress to backend after every question
+        onQuizTranslated(currentQuizState, false);
+        setProgress({ current: i + 1, total: totalQuestions });
+      }
 
-      onQuizTranslated(updatedQuiz);
+      onQuizTranslated(currentQuizState, true);
       setSuccess(true);
       setTimeout(() => {
         onClose();
@@ -67,7 +87,7 @@ export const AiTranslateModal: React.FC<AiTranslateModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-200">
       <div 
         className={`w-full max-w-lg rounded-3xl border p-6 shadow-2xl transition-all relative overflow-hidden ${
           isDarkMode 
@@ -95,9 +115,8 @@ export const AiTranslateModal: React.FC<AiTranslateModalProps> = ({
             </div>
           </div>
           <button 
-            onClick={onClose}
-            disabled={isTranslating}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all disabled:opacity-50"
+            onClick={handleClose}
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
           >
             <X size={18} />
           </button>
@@ -105,7 +124,7 @@ export const AiTranslateModal: React.FC<AiTranslateModalProps> = ({
 
         {/* Quiz Info Banner */}
         <div className={`p-3.5 rounded-2xl border mb-5 relative z-10 ${
-          isDarkMode ? 'bg-slate-850 border-slate-800' : 'bg-slate-50 border-slate-200/80'
+          isDarkMode ? 'bg-slate-800 border-slate-800' : 'bg-slate-50 border-slate-200/80'
         }`}>
           <div className="flex items-center justify-between text-xs font-bold mb-1">
             <span className="text-slate-400">Selected Test:</span>
@@ -217,13 +236,12 @@ export const AiTranslateModal: React.FC<AiTranslateModalProps> = ({
         <div className="flex items-center justify-end gap-2.5 relative z-10">
           <button
             type="button"
-            onClick={onClose}
-            disabled={isTranslating}
+            onClick={handleClose}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
               isDarkMode 
                 ? 'bg-slate-800 hover:bg-slate-700 text-slate-300' 
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-            } disabled:opacity-50`}
+            }`}
           >
             Cancel
           </button>

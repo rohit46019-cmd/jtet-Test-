@@ -1,7 +1,40 @@
-
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { phoneStorageService } from './services/phoneStorageService';
+import { idbService } from './services/indexedDbService';
+
+// Global suppression of external extension disconnect errors
+if (typeof window !== 'undefined') {
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason ? (event.reason.message || String(event.reason)) : '';
+    if (
+      reason.includes('Could not establish connection') ||
+      reason.includes('Receiving end does not exist') ||
+      reason.includes('ResizeObserver')
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  });
+
+  window.addEventListener('error', (event) => {
+    const msg = event.message || '';
+    if (
+      msg.includes('Could not establish connection') ||
+      msg.includes('Receiving end does not exist') ||
+      msg.includes('ResizeObserver')
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  });
+}
+
+// Pre-emptively cleanup duplicate storage keys on every startup to prevent QuotaExceededError
+try {
+  phoneStorageService.cleanupQuota();
+} catch (_) {}
 
 interface Props {
   children: ReactNode;
@@ -10,24 +43,66 @@ interface Props {
 interface State {
   hasError: boolean;
   error: Error | null;
+  isFixing: boolean;
 }
 
 class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
     error: null,
+    isFixing: false,
   };
 
   public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
+    return { hasError: true, error, isFixing: false };
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('QuizFlash Uncaught runtime error:', error, errorInfo);
+    // If quota error, immediately run cleanup
+    if (error?.message?.toLowerCase().includes('quota') || error?.message?.toLowerCase().includes('setitem')) {
+      try {
+        phoneStorageService.cleanupQuota();
+      } catch (_) {}
+    }
   }
+
+  private handleAutoFixAndReload = async () => {
+    (this as any).setState({ isFixing: true });
+    try {
+      // 1. Preserve library into IndexedDB before freeing localStorage
+      const libRaw = localStorage.getItem('qf_lib_v4');
+      if (libRaw) {
+        try {
+          const parsed = JSON.parse(libRaw);
+          await idbService.set('qf_lib_v4', parsed);
+        } catch (_) {}
+      }
+
+      // 2. Remove duplicate and temporary storage keys
+      phoneStorageService.cleanupQuota();
+      localStorage.removeItem('quizzly_library');
+      localStorage.removeItem('qf_active_quiz_session');
+      localStorage.removeItem('qf_cached_leaderboard');
+      localStorage.removeItem('qf_temp_cache');
+
+      // 3. Clear browser service worker/cache storage if present
+      if ('caches' in window) {
+        try {
+          const keys = await caches.keys();
+          await Promise.all(keys.map(k => caches.delete(k)));
+        } catch (_) {}
+      }
+    } catch (e) {
+      console.warn("Storage auto-fix notice:", e);
+    }
+
+    window.location.reload();
+  };
 
   private handleReset = () => {
     try {
+      phoneStorageService.cleanupQuota();
       localStorage.removeItem('qf_active_quiz_session');
       if ('caches' in window) {
         caches.keys().then(keys => Promise.all(keys.map(k => caches.delete(k))));
@@ -36,15 +111,16 @@ class ErrorBoundary extends Component<Props, State> {
     window.location.reload();
   };
 
-  private handleFullReset = () => {
+  private handleFullReset = async () => {
     try {
+      phoneStorageService.cleanupQuota();
       if ('caches' in window) {
-        caches.keys().then(keys => Promise.all(keys.map(k => caches.delete(k))));
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
       }
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then(regs => {
-          regs.forEach(r => r.unregister());
-        });
+        const regs = await navigator.serviceWorker.getRegistrations();
+        regs.forEach(r => r.unregister());
       }
     } catch (_) {}
     window.location.reload();
@@ -52,6 +128,10 @@ class ErrorBoundary extends Component<Props, State> {
 
   public render() {
     if (this.state.hasError) {
+      const isQuotaError = 
+        this.state.error?.message?.toLowerCase().includes('quota') || 
+        this.state.error?.message?.toLowerCase().includes('setitem');
+
       return (
         <div style={{
           minHeight: '100vh',
@@ -91,11 +171,14 @@ class ErrorBoundary extends Component<Props, State> {
               Quiz Flash Ready
             </h2>
             <p style={{ fontSize: '13px', color: '#94a3b8', marginBottom: '24px', lineHeight: '1.5' }}>
-              App load karne me ek temporary issue aaya hai. Neeche button dabakar app ko restart karein:
+              {isQuotaError 
+                ? 'Mobile storage limit refresh ho raha hai. Neeche button dabakar app turant open karein:'
+                : 'App load karne me ek temporary issue aaya hai. Neeche button dabakar app ko restart karein:'}
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <button
-                onClick={this.handleReset}
+                onClick={this.handleAutoFixAndReload}
+                disabled={this.state.isFixing}
                 style={{
                   padding: '14px 20px',
                   backgroundColor: '#2563eb',
@@ -105,10 +188,14 @@ class ErrorBoundary extends Component<Props, State> {
                   fontWeight: '700',
                   fontSize: '14px',
                   cursor: 'pointer',
-                  boxShadow: '0 4px 14px 0 rgba(37, 99, 235, 0.39)'
+                  boxShadow: '0 4px 14px 0 rgba(37, 99, 235, 0.39)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px'
                 }}
               >
-                🔄 Refresh & Open App
+                {this.state.isFixing ? 'Fixing...' : '🔄 Refresh & Open App'}
               </button>
               <button
                 onClick={this.handleFullReset}
@@ -143,6 +230,12 @@ class ErrorBoundary extends Component<Props, State> {
 const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error("Could not find root element to mount to");
+}
+
+// Ensure preloader is removed as soon as React starts
+const staticPreloader = document.getElementById('app-preloader');
+if (staticPreloader) {
+  staticPreloader.remove();
 }
 
 const root = createRoot(rootElement);

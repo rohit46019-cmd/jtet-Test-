@@ -1,1 +1,63 @@
 @import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Global dark mode explicit styles - true deep dark neutral tones without blue cast */
+html.dark body {
+  background-color: #090a0f;
+  color: #f4f4f5;
+}
+
+html.dark .dark\:bg-slate-900,
+html.dark .dark\:bg-slate-950,
+html.dark .dark\:bg-zinc-900 {
+  background-color: #111217 !important;
+}
+
+html.dark .dark\:bg-slate-800,
+html.dark .dark\:bg-zinc-800 {
+  background-color: #1a1b22 !important;
+}
+
+html.dark .dark\:text-slate-100 {
+  color: #f4f4f5 !important;
+}
+
+html.dark .dark\:text-slate-200 {
+  color: #e4e4e7 !important;
+}
+
+html.dark .dark\:text-slate-300 {
+  color: #d4d4d8 !important;
+}
+
+html.dark .dark\:text-white {
+  color: #ffffff !important;
+}
+
+html.dark .dark\:border-slate-800,
+html.dark .dark\:border-slate-900,
+html.dark .dark\:border-zinc-800 {
+  border-color: #24252e !important;
+}
+
+html.dark .dark\:border-slate-700,
+html.dark .dark\:border-zinc-700 {
+  border-color: #32333d !important;
+}
+
+body {
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  -ms-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+/* Ensure no elements can be selected */
+* {
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  -ms-user-select: none !important;
+  user-select: none !important;
+}

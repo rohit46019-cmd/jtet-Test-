@@ -3,7 +3,7 @@ import confetti from 'canvas-confetti';
 import { 
   Trophy, CheckCircle2, XCircle, MinusCircle, Clock, Sparkles, 
   RotateCcw, Home, Bookmark, Award, Zap, BarChart3, ChevronDown, 
-  ChevronUp, Check, X, ArrowRight, Target, HelpCircle, ShieldAlert, ArrowLeft, Share2
+  ChevronUp, Check, X, ArrowRight, Target, HelpCircle, ShieldAlert, ArrowLeft, Share2, BookOpen, Layers, Presentation
 } from 'lucide-react';
 import { Quiz, UserAnswer, Question, QuizConfig, formatDuration } from '../types';
 
@@ -57,6 +57,7 @@ export const TestSummary: React.FC<TestSummaryProps> = ({
 }) => {
   const [filter, setFilter] = useState<'ALL' | 'CORRECT' | 'INCORRECT' | 'SKIPPED'>('ALL');
   const [expandedQuestions, setExpandedQuestions] = useState<Record<string, boolean>>({});
+  const [copiedLink, setCopiedLink] = useState(false);
 
   useEffect(() => {
     if (score.accuracy >= 40) {
@@ -144,23 +145,23 @@ export const TestSummary: React.FC<TestSummaryProps> = ({
   }
 
   return (
-    <div className="w-full max-w-md mx-auto pt-2 pb-24 px-4 animate-in fade-in slide-in-from-bottom-4 duration-300 text-slate-900 dark:text-white">
+    <div className="w-full max-w-3xl mx-auto pt-2 pb-16 px-4 animate-in fade-in slide-in-from-bottom-4 duration-300 text-slate-900 dark:text-white">
       
       {/* TOP APP HEADER */}
-      <div className="flex items-center justify-between gap-2 mb-4">
+      <div className="flex items-center justify-between gap-3 mb-5">
         <button
           onClick={onRestart}
-          className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-all shadow-xs shrink-0"
+          className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors border border-slate-200 dark:border-slate-700 shrink-0 cursor-pointer"
           title="Back to Home"
         >
           <ArrowLeft size={18} />
         </button>
 
         <div className="text-center min-w-0 flex-1 px-1">
-          <span className="text-[10px] font-black uppercase tracking-widest text-blue-600 dark:text-blue-400">
+          <span className="text-[11px] font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
             Performance Analysis
           </span>
-          <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white truncate" title={quiz.title}>
+          <h1 className="text-lg sm:text-xl font-black tracking-tight text-slate-900 dark:text-white truncate" title={quiz.title}>
             {quiz.title}
           </h1>
         </div>
@@ -170,19 +171,23 @@ export const TestSummary: React.FC<TestSummaryProps> = ({
             if (navigator.share) {
               navigator.share({ title: quiz.title, text: `I scored ${score.finalMarks} marks with ${score.accuracy}% accuracy on ${quiz.title}!` }).catch(() => {});
             } else {
-              navigator.clipboard.writeText(window.location.href);
-              alert("Link copied to clipboard!");
+              navigator.clipboard?.writeText(window.location.href).catch(() => {});
+              setCopiedLink(true);
+              setTimeout(() => setCopiedLink(false), 2500);
             }
           }}
-          className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-all shadow-xs shrink-0"
+          className="px-3 h-10 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700 shrink-0 cursor-pointer text-xs font-bold"
           title="Share Score"
         >
-          <Share2 size={18} />
+          {copiedLink ? <Check size={16} className="text-emerald-500" /> : <Share2 size={16} />}
+          {copiedLink && <span className="text-emerald-600 dark:text-emerald-400">Copied</span>}
         </button>
       </div>
 
+      {/* DESKTOP 2-COLUMN SUMMARY GRID */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch mb-6">
       {/* 1. SCORE BANNER WITH ROUND GRAPH */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[28px] p-6 shadow-xl mb-4 text-center relative overflow-hidden">
+      <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm text-center relative overflow-hidden flex flex-col justify-between">
         {/* Circular SVG Donut Graph */}
         <div className="relative w-28 h-28 mx-auto mb-3 flex items-center justify-center">
           <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
@@ -222,36 +227,36 @@ export const TestSummary: React.FC<TestSummaryProps> = ({
         {/* 3 STATS CARDS (Correct, Wrong, Skip) */}
         <div className="grid grid-cols-3 gap-2.5 mt-5">
           {/* Correct */}
-          <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 p-3 rounded-2xl text-center">
+          <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 p-3 rounded-2xl text-center">
             <div className="w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-600 flex items-center justify-center mx-auto mb-1.5">
               <Check size={14} className="stroke-[3]" />
             </div>
             <div className="text-[10px] font-extrabold text-slate-400 uppercase">Correct</div>
-            <div className="text-lg font-black text-slate-900 dark:text-white">{score.correct}</div>
+            <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums">{score.correct}</div>
           </div>
 
           {/* Wrong */}
-          <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 p-3 rounded-2xl text-center">
+          <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 p-3 rounded-2xl text-center">
             <div className="w-7 h-7 rounded-full bg-rose-500/15 text-rose-600 flex items-center justify-center mx-auto mb-1.5">
               <X size={14} className="stroke-[3]" />
             </div>
             <div className="text-[10px] font-extrabold text-slate-400 uppercase">Wrong</div>
-            <div className="text-lg font-black text-slate-900 dark:text-white">{score.incorrect}</div>
+            <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums">{score.incorrect}</div>
           </div>
 
           {/* Skip */}
-          <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 p-3 rounded-2xl text-center">
+          <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 p-3 rounded-2xl text-center">
             <div className="w-7 h-7 rounded-full bg-slate-500/15 text-slate-600 dark:text-slate-300 flex items-center justify-center mx-auto mb-1.5">
               <MinusCircle size={14} />
             </div>
             <div className="text-[10px] font-extrabold text-slate-400 uppercase">Skip</div>
-            <div className="text-lg font-black text-slate-900 dark:text-white">{score.skipped}</div>
+            <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums">{score.skipped}</div>
           </div>
         </div>
       </div>
 
       {/* 2. POINTS & SCORING BREAKDOWN CARD */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[28px] p-5 shadow-lg mb-6 space-y-4">
+      <div className="md:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-4 flex flex-col justify-between">
         {/* Points Earned Header row */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -304,29 +309,62 @@ export const TestSummary: React.FC<TestSummaryProps> = ({
             <span className="font-bold text-slate-600 dark:text-slate-300 flex items-center gap-2">
               <Clock size={13} className="text-blue-500" /> Duration
             </span>
-            <span className="font-black text-slate-900 dark:text-white">{formattedTime(score.totalTime)}</span>
+            <span className="font-black text-slate-900 dark:text-white tabular-nums">{formattedTime(score.totalTime)}</span>
           </div>
         </div>
       </div>
+      </div>
 
       {/* 3. BOTTOM BUTTONS (Review Answers & Try Again) */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="flex flex-col gap-3">
+        {onRetakeIncorrect && incorrectQuestions.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              onClick={() => onRetakeIncorrect(incorrectQuestions.map(idx => quiz.questions[idx]))}
+              className="py-3 px-4 rounded-2xl bg-gradient-to-r from-rose-500 to-orange-500 hover:from-rose-600 hover:to-orange-600 text-white font-black text-[11px] uppercase tracking-widest shadow-md shadow-rose-500/20 active:scale-95 transition-all flex items-center justify-center gap-2"
+            >
+              <Target size={14} /> Target Weaknesses ({incorrectQuestions.length})
+            </button>
+            <button
+              onClick={() => {
+                const event = new CustomEvent('open-flashcards-incorrect');
+                window.dispatchEvent(event);
+              }}
+              className="py-3 px-4 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-black text-[11px] uppercase tracking-widest shadow-md shadow-purple-500/20 active:scale-95 transition-all flex items-center justify-center gap-2"
+              title="Revise incorrect questions as interactive flashcards"
+            >
+              <Layers size={14} className="text-amber-300" /> Flashcard Revision ({incorrectQuestions.length})
+            </button>
+          </div>
+        )}
         <button
           onClick={() => {
-            const event = new CustomEvent('open-detailed-solutions');
+            const event = new CustomEvent('open-ppt-export');
             window.dispatchEvent(event);
           }}
-          className="py-3.5 px-4 rounded-2xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 font-black text-xs uppercase tracking-wider border border-slate-200 dark:border-slate-800 shadow-sm active:scale-95 transition-all text-center"
+          className="w-full py-3 px-4 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 font-black text-xs uppercase tracking-widest border border-amber-500/30 active:scale-95 transition-all flex items-center justify-center gap-2 shadow-xs"
         >
-          Review Answers
+          <Presentation size={14} /> Export PPT (10 Styles) & PDF
         </button>
 
-        <button
-          onClick={onRetake}
-          className="py-3.5 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 font-black text-xs uppercase tracking-wider shadow-md active:scale-95 transition-all text-center"
-        >
-          Try Again
-        </button>
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            onClick={() => {
+              const event = new CustomEvent('open-detailed-solutions');
+              window.dispatchEvent(event);
+            }}
+            className="py-3.5 px-4 rounded-2xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 font-black text-xs uppercase tracking-wider border border-slate-300 dark:border-slate-700 shadow-xs active:scale-95 transition-all text-center flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <BookOpen size={14} /> Review
+          </button>
+
+          <button
+            onClick={onRetake}
+            className="py-3.5 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 font-black text-xs uppercase tracking-wider shadow-md active:scale-95 transition-all text-center flex items-center justify-center gap-2"
+          >
+            <RotateCcw size={14} /> Retake
+          </button>
+        </div>
       </div>
 
     </div>

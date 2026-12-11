@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Background Gradient -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="40%" stop-color="#1e1b4b" />
+      <stop offset="100%" stop-color="#090d16" />
+    </linearGradient>
+
+    <!-- Outer Glow Gradient -->
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#6366f1" stop-opacity="0.6" />
+      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0.3" />
+    </linearGradient>
+
+    <!-- Bolt Gradient -->
+    <linearGradient id="boltGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="45%" stop-color="#2563eb" />
+      <stop offset="85%" stop-color="#4f46e5" />
+      <stop offset="100%" stop-color="#7c3aed" />
+    </linearGradient>
+
+    <!-- Gold Accent Spark -->
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+
+    <!-- Soft Ambient Glow Filter -->
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="16" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+
+    <filter id="boltGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <!-- Base Squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="124" fill="url(#bgGrad)" />
+  <rect x="24" y="24" width="464" height="464" rx="124" fill="none" stroke="url(#rimGrad)" stroke-width="6" />
+
+  <!-- Holographic Ambient Lighting behind the book & bolt -->
+  <circle cx="256" cy="240" r="160" fill="#2563eb" opacity="0.28" filter="url(#glow)" />
+  <circle cx="290" cy="210" r="100" fill="#06b6d4" opacity="0.32" filter="url(#glow)" />
+
+  <!-- Modern Open Book Base / Knowledge Platform -->
+  <g transform="translate(116, 260)" opacity="0.95">
+    <!-- Left Page -->
+    <path d="M140 100 C90 85 40 92 0 115 L0 45 C40 25 90 20 140 38 Z" fill="#1e293b" stroke="#38bdf8" stroke-width="4" stroke-linejoin="round" />
+    <path d="M125 80 C85 68 45 74 15 92" stroke="#64748b" stroke-width="3" stroke-linecap="round" fill="none" />
+    <path d="M125 60 C85 48 45 54 15 72" stroke="#64748b" stroke-width="3" stroke-linecap="round" fill="none" />
+
+    <!-- Right Page -->
+    <path d="M140 100 C190 85 240 92 280 115 L280 45 C240 25 190 20 140 38 Z" fill="#1e293b" stroke="#38bdf8" stroke-width="4" stroke-linejoin="round" />
+    <path d="M155 80 C195 68 235 74 265 92" stroke="#64748b" stroke-width="3" stroke-linecap="round" fill="none" />
+    <path d="M155 60 C195 48 235 54 265 72" stroke="#64748b" stroke-width="3" stroke-linecap="round" fill="none" />
+
+    <!-- Center Spine Spine Glow -->
+    <line x1="140" y1="38" x2="140" y2="100" stroke="#38bdf8" stroke-width="5" stroke-linecap="round" />
+  </g>
+
+  <!-- Glowing Electric Flash Bolt -->
+  <g filter="url(#boltGlow)">
+    <!-- Shadow/Edge Bolt -->
+    <polygon points="280,72 168,236 244,236 212,388 344,204 268,204" fill="url(#boltGrad)" />
+    <!-- Inner Core Bright Highlight -->
+    <polygon points="274,88 184,232 248,232 226,356 328,210 264,210" fill="#e0f2fe" opacity="0.65" />
+    <polygon points="270,105 204,228 252,228 238,328 312,216 260,216" fill="#ffffff" opacity="0.85" />
+  </g>
+
+  <!-- Star Sparkles / Intelligence Accents -->
+  <g transform="translate(356, 120)">
+    <path d="M 0,-18 Q 0,0 18,0 Q 0,0 0,18 Q 0,0 -18,0 Q 0,0 0,-18 Z" fill="url(#goldGrad)" filter="url(#glow)" />
+  </g>
+  <g transform="translate(136, 180)">
+    <path d="M 0,-10 Q 0,0 10,0 Q 0,0 0,10 Q 0,0 -10,0 Q 0,0 0,-10 Z" fill="#38bdf8" />
+  </g>
+  <g transform="translate(380, 290)">
+    <path d="M 0,-8 Q 0,0 8,0 Q 0,0 0,8 Q 0,0 -8,0 Q 0,0 0,-8 Z" fill="#a855f7" />
+  </g>
+</svg>

@@ -2,10 +2,14 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Quiz Flash - AI Powered Quiz Master</title>
+    <meta name="description" content="Interactive AI Quiz Generator with PDF & JSON upload, MongoDB cloud database, offline-first local cache, and unlimited multi-key rotation.">
+    <meta property="og:title" content="Quiz Flash - AI Powered Quiz Master">
+    <meta property="og:description" content="Interactive AI Quiz Generator with PDF & JSON upload, MongoDB cloud database, offline-first local cache, and unlimited multi-key rotation.">
     <link rel="manifest" href="/manifest.json">
-    <link rel="icon" href="/icon.jpg">
+    <link rel="icon" type="image/svg+xml" href="/icon.svg">
+    <link rel="icon" type="image/jpeg" href="/icon.jpg">
     <link rel="apple-touch-icon" href="/icon.jpg">
     <meta name="theme-color" content="#2563eb">
     <meta name="mobile-web-app-capable" content="yes">
@@ -13,6 +17,31 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="Quiz Flash">
     <script>
+      // Global error suppression for external extension/connection disconnects
+      window.addEventListener('unhandledrejection', function(event) {
+        var reason = event.reason ? (event.reason.message || String(event.reason)) : '';
+        if (
+          reason.indexOf('Could not establish connection') !== -1 ||
+          reason.indexOf('Receiving end does not exist') !== -1 ||
+          reason.indexOf('ResizeObserver') !== -1
+        ) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      });
+
+      window.addEventListener('error', function(event) {
+        var msg = event.message || '';
+        if (
+          msg.indexOf('Could not establish connection') !== -1 ||
+          msg.indexOf('Receiving end does not exist') !== -1 ||
+          msg.indexOf('ResizeObserver') !== -1
+        ) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      });
+
       // Immediate theme initialization to prevent flash
       try {
         const savedTheme = localStorage.getItem('qf_theme');
@@ -23,6 +52,9 @@
         } else {
           document.documentElement.classList.add('dark');
         }
+        // Pre-emptively purge legacy duplicate storage keys to prevent quota exceeded error
+        localStorage.removeItem('quizzly_library');
+        localStorage.removeItem('qf_cached_leaderboard');
       } catch (e) {}
     </script>
     <script src="https://cdn.tailwindcss.com"></script>
@@ -34,32 +66,64 @@
         }
       };
     </script>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@500;700&family=Lora:wght@500;600;700&family=Noto+Sans+Devanagari:wght@400;600;700;800&family=Oswald:wght@500;600;700&family=Outfit:wght@500;600;700;800&family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         * {
             box-sizing: border-box;
             -webkit-tap-highlight-color: transparent;
-            scrollbar-width: none; /* Hide scrollbars for Firefox */
-            -ms-overflow-style: none; /* Hide scrollbars for IE/Edge */
+            scrollbar-width: thin;
+            scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
         }
-        /* Hide scrollbars for Chrome, Safari, and Opera */
+        /* Sleek Windows-friendly custom scrollbars */
         *::-webkit-scrollbar {
-            display: none !important;
-            width: 0 !important;
-            height: 0 !important;
+            width: 8px;
+            height: 8px;
+        }
+        *::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        *::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.45);
+            border-radius: 9999px;
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
+        *::-webkit-scrollbar-thumb:hover {
+            background: rgba(100, 116, 139, 0.75);
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
+        html.dark * {
+            scrollbar-color: rgba(71, 85, 105, 0.65) transparent;
+        }
+        html.dark *::-webkit-scrollbar-thumb {
+            background: rgba(71, 85, 105, 0.65);
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
+        html.dark *::-webkit-scrollbar-thumb:hover {
+            background: rgba(100, 116, 139, 0.9);
+            border: 2px solid transparent;
+            background-clip: content-box;
         }
         body {
             font-family: 'Plus Jakarta Sans', sans-serif;
-            background-color: #0f172a;
-            color: #f8fafc;
+            background-color: #f8fafc;
+            color: #0f172a;
             margin: 0;
             padding: 0;
             min-height: 100vh;
             overflow-x: hidden;
         }
+        html.dark body {
+            background-color: #090a0f;
+            color: #f8fafc;
+        }
         .custom-scrollbar::-webkit-scrollbar-thumb {
-            background: #2563eb;
-            border-radius: 10px;
+            background: rgba(37, 99, 235, 0.55);
+            border-radius: 9999px;
+            border: 2px solid transparent;
+            background-clip: content-box;
         }
         @keyframes pulse-glow {
             0%, 100% { transform: scale(1); opacity: 0.9; }
@@ -100,63 +164,81 @@
         }
     </style>
 </head>
-<body class="overflow-x-hidden bg-slate-900 text-slate-50">
+<body class="overflow-x-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50 antialiased">
     <div id="root">
         <!-- Instant Preloader so screen is never white -->
         <div id="app-preloader" style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; background: #0f172a; color: #ffffff; padding: 20px; text-align: center;">
-            <div style="width: 72px; height: 72px; border-radius: 22px; background: linear-gradient(135deg, #2563eb, #4f46e5); display: flex; align-items: center; justify-content: center; box-shadow: 0 12px 30px rgba(37, 99, 235, 0.4); margin-bottom: 20px; animation: pulse-glow 2s ease-in-out infinite;">
-                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                </svg>
+            <div style="position: relative; margin-bottom: 20px;">
+                <img src="/icon.jpg" alt="Quiz Flash" style="width: 76px; height: 76px; border-radius: 22px; object-fit: cover; box-shadow: 0 16px 36px rgba(37, 99, 235, 0.45); border: 2px solid rgba(59, 130, 246, 0.4); display: block;" />
+                <div style="position: absolute; -inset: 2px; border-radius: 24px; border: 2px solid #3b82f6; opacity: 0.3; animation: pulse-glow 2s ease-in-out infinite; pointer-events: none;"></div>
             </div>
-            <h1 style="font-size: 22px; font-weight: 800; letter-spacing: -0.5px; margin: 0 0 8px 0;">Quiz Flash</h1>
-            <p style="font-size: 13px; color: #94a3b8; margin: 0 0 24px 0; font-weight: 500;">Loading Tests & Database...</p>
-            <div style="width: 48px; height: 48px; border: 3px solid rgba(37, 99, 235, 0.2); border-top-color: #3b82f6; border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
+            <h1 style="font-size: 24px; font-weight: 900; letter-spacing: -0.5px; margin: 0 0 6px 0; font-family: system-ui, -apple-system, sans-serif;">Quiz <span style="color: #38bdf8;">Flash</span></h1>
+            <p style="font-size: 13px; color: #94a3b8; margin: 0 0 24px 0; font-weight: 600; text-transform: uppercase; letter-spacing: 1px;">Smart AI Quiz & Exam Engine</p>
+            <div style="width: 44px; height: 44px; border: 3px solid rgba(37, 99, 235, 0.2); border-top-color: #38bdf8; border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
             <style>
                 @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+                @keyframes pulse-glow { 0%, 100% { transform: scale(1); opacity: 0.3; } 50% { transform: scale(1.08); opacity: 0.6; } }
             </style>
         </div>
     </div>
 
-    <!-- Safety script to handle stale caches and service workers -->
+    <!-- Offline Support & Service Worker Registration -->
     <script>
-      // Clean any stale script caches from previous SW versions
-      try {
-        if ('caches' in window) {
-          caches.keys().then(function(names) {
-            names.forEach(function(name) {
-              if (name !== 'quizflash-v3.3-assets') {
-                caches.delete(name);
-              }
-            });
-          }).catch(function() {});
-        }
-      } catch (e) {}
+      // Global emergency recovery to unregister broken service workers and purge corrupted caches
+      window.emergencyRecovery = async function() {
+        try {
+          if ('serviceWorker' in navigator) {
+            var regs = await navigator.serviceWorker.getRegistrations();
+            for (var i = 0; i < regs.length; i++) {
+              await regs[i].unregister();
+            }
+          }
+          if ('caches' in window) {
+            var keys = await caches.keys();
+            for (var j = 0; j < keys.length; j++) {
+              await caches.delete(keys[j]);
+            }
+          }
+        } catch (e) {}
+        window.location.reload();
+      };
 
-      // Register or update Service Worker
+      // Register Service Worker with auto-update
       if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').then((reg) => {
-            reg.update();
-            console.log('SW active:', reg.scope);
-          }).catch((err) => {
-            console.warn('SW register note:', err);
-          });
-        });
+        var registerSW = function() {
+          navigator.serviceWorker.register('/sw.js')
+            .then(function(reg) {
+              // Force update check so clients immediately upgrade to clean SW v5.0
+              reg.update().catch(function() {});
+              console.log('[QuizFlash PWA] Service Worker v5.0 active with scope:', reg.scope);
+            })
+            .catch(function(err) {
+              console.warn('[QuizFlash PWA] SW notice:', err);
+            });
+        };
+
+        if (document.readyState === 'complete') {
+          registerSW();
+        } else {
+          window.addEventListener('load', registerSW);
+        }
       }
 
-      // Fallback timer: if React fails to mount within 6s (e.g. slow network or corrupt cache), show recovery button
+      // Preloader safety timer: if React takes >6s (e.g. frozen runtime or stale cache), give user instant recovery
       setTimeout(() => {
         const preloader = document.getElementById('app-preloader');
         if (preloader) {
+          const isOff = !navigator.onLine;
           preloader.innerHTML = `
             <div style="width: 64px; height: 64px; border-radius: 20px; background: rgba(37,99,235,0.2); display: flex; align-items: center; justify-content: center; margin-bottom: 16px;">
               <span style="font-size: 28px;">⚡</span>
             </div>
             <h2 style="font-size: 20px; font-weight: 800; margin-bottom: 8px;">Quiz Flash</h2>
-            <p style="font-size: 13px; color: #94a3b8; max-width: 300px; margin-bottom: 20px;">App start hone me time lag raha hai. Refresh dabayein:</p>
-            <button onclick="window.location.reload(true)" style="padding: 12px 24px; background: #2563eb; color: #fff; font-weight: 700; border: none; border-radius: 14px; font-size: 14px; cursor: pointer; box-shadow: 0 4px 12px rgba(37,99,235,0.4);">
-              🔄 Refresh App
+            <p style="font-size: 13px; color: #94a3b8; max-width: 320px; margin-bottom: 20px;">
+              ${isOff ? 'Aap offline hain. Local memory se app open karne ke liye neeche button dabayein:' : 'App load hone me samay lag raha hai. Kripya neeche button dabakar open karein:'}
+            </p>
+            <button onclick="window.emergencyRecovery()" style="padding: 12px 24px; background: #2563eb; color: #fff; font-weight: 700; border: none; border-radius: 14px; font-size: 14px; cursor: pointer; box-shadow: 0 4px 12px rgba(37,99,235,0.4);">
+              🔄 Open / Refresh App
             </button>
           `;
         }

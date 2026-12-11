@@ -186,7 +186,9 @@ export const MongoDbModal: React.FC<MongoDbModalProps> = ({
                   {mongoStatus?.connected ? 'MongoDB Connected' : 'Local Storage Mode Active'}
                 </div>
                 <div className="text-[11px] opacity-80 mt-0.5">
-                  Secure cluster connection active.
+                  {mongoStatus?.connected
+                    ? `Connected to ${mongoStatus.databaseName || 'quizflash'} cluster.`
+                    : mongoStatus?.error || 'Set MONGODB_URI in environment variables (e.g. Vercel Settings) for cloud sync.'}
                 </div>
               </div>
             </div>

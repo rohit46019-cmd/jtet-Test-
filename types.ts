@@ -28,6 +28,13 @@ export interface Quiz {
   language?: string;
   difficulty?: 'easy' | 'medium' | 'hard';
   order?: number;
+  lastTranslatedAt?: number;
+}
+
+export interface StoredQuiz extends Quiz {
+  lastScore?: number;
+  lastPoints?: number;
+  isLocalOnly?: boolean;
 }
 
 export function formatDuration(totalSeconds?: number): string {
@@ -55,7 +62,21 @@ export interface Category {
 }
 
 export type AppState = 'IDLE' | 'PROCESSING_PDF' | 'CONFIGURING_QUIZ' | 'GENERATING_QUIZ' | 'QUIZ_IN_PROGRESS' | 'RESULTS';
-export type TabState = 'HOME' | 'LIBRARY' | 'SAVED' | 'AI_PROMPT' | 'ADMIN' | 'LEADERBOARD' | 'SETTINGS';
+export type TabState = 'HOME' | 'LIBRARY' | 'SAVED' | 'AI_PROMPT' | 'ADMIN' | 'LEADERBOARD' | 'SETTINGS' | 'ACHIEVEMENTS';
+
+export interface AchievementBadge {
+  id: string;
+  title: string;
+  description: string;
+  icon: string;
+  category: 'streak' | 'mastery' | 'habit' | 'speed' | 'explorer';
+  tier: 'bronze' | 'silver' | 'gold' | 'platinum';
+  currentProgress: number;
+  maxProgress: number;
+  isUnlocked: boolean;
+  unlockedAt?: number;
+  xpReward: number;
+}
 
 export interface UserAnswer {
   questionId: string;
@@ -63,11 +84,6 @@ export interface UserAnswer {
   selectedOptionIndex: number | null; // null for skipped
   isCorrect: boolean;
   timeSpent?: number; // in seconds
-}
-
-export interface StoredQuiz extends Quiz {
-  lastScore?: number;
-  lastPoints?: number;
 }
 
 export interface BookmarkedQuestion {
@@ -95,3 +111,162 @@ export interface SavedQuizSession {
   timer: number;
   savedAt?: number;
 }
+
+export type SlideDesignVariant =
+  | 'classic_frame'
+  | 'diagonal_hero'
+  | 'editorial_magazine'
+  | 'bento_modern'
+  | 'chalkboard_sketch'
+  | 'blueprint_tech';
+
+export type SlideLayoutType =
+  | 'cover'
+  | 'flowchart_cards'
+  | 'bullet_sites'
+  | 'timeline'
+  | 'comparison_two_col'
+  | 'theory_deep'
+  | 'mnemonic_tricks'
+  | 'english_grammar'
+  | 'concept_mindmap'
+  | 'cause_effect_chain'
+  | 'infographic_stats'
+  | 'case_study_story'
+  | 'pyq_mcq'
+  | 'answer_key'
+  | 'thank_you';
+
+export type PresentationGenerationMode = 'theory_only' | 'theory_and_mcq' | 'mcq_only';
+export type TeacherFocusMode = 'gs' | 'english' | 'general';
+
+export interface LectureSlideCard {
+  number?: string;
+  heading: string;
+  headingHindi?: string;
+  bodyEn: string;
+  bodyHi?: string;
+}
+
+export interface LectureSlideBullet {
+  textEn: string;
+  textHi?: string;
+  highlight?: boolean;
+}
+
+export interface LectureSlideColumn {
+  header: string;
+  headerHindi?: string;
+  items: Array<{ en: string; hi?: string }>;
+}
+
+export interface LectureSlideTheoryBox {
+  definitionEn: string;
+  definitionHi?: string;
+  formulaOrRule?: string;
+  keyPointsEn: string[];
+  keyPointsHi?: string[];
+  realWorldExampleEn?: string;
+  realWorldExampleHi?: string;
+  examTipEn?: string;
+  examTipHi?: string;
+  examplesCorrect?: string[];
+  examplesError?: string[];
+  vocabItems?: Array<{ word: string; meaning: string; synonym?: string }>;
+}
+
+export interface LectureMindmapNode {
+  label: string;
+  labelHindi?: string;
+  detailEn: string;
+  detailHi?: string;
+}
+
+export interface LectureChainStep {
+  stage: string;
+  title: string;
+  titleHindi?: string;
+  detailEn: string;
+  detailHi?: string;
+}
+
+export interface LectureStatTile {
+  value: string;
+  label: string;
+  labelHindi?: string;
+  subtextEn: string;
+  subtextHi?: string;
+}
+
+export interface LectureCaseStudy {
+  scenarioTitle: string;
+  scenarioTitleHi?: string;
+  storyEn: string;
+  storyHi?: string;
+  whyItMattersEn: string;
+  whyItMattersHi?: string;
+  takeawaysEn: string[];
+  takeawaysHi?: string[];
+}
+
+export interface LectureSlideMcq {
+  qNumber: number;
+  questionEn: string;
+  questionHi?: string;
+  examTag?: string;
+  optionsEn: string[];
+  optionsHi?: string[];
+  correctIndex: number;
+  explanationEn?: string;
+  explanationHi?: string;
+}
+
+export interface LectureAnswerRow {
+  qNo: number;
+  optionLetter: string;
+  answerText?: string;
+}
+
+export interface LectureSlide {
+  id: string;
+  layout: SlideLayoutType;
+  designVariant?: SlideDesignVariant;
+  title: string;
+  titleHindi?: string;
+  subtitle?: string;
+  ribbonTag?: string;
+  speakerScript?: string;
+  cards?: LectureSlideCard[];
+  bullets?: LectureSlideBullet[];
+  columns?: LectureSlideColumn[];
+  theoryBox?: LectureSlideTheoryBox;
+  mindmapCenter?: string;
+  mindmapCenterHi?: string;
+  mindmapNodes?: LectureMindmapNode[];
+  chainSteps?: LectureChainStep[];
+  statTiles?: LectureStatTile[];
+  statTakeawayEn?: string;
+  statTakeawayHi?: string;
+  caseStudy?: LectureCaseStudy;
+  mcq?: LectureSlideMcq;
+  answerRows?: LectureAnswerRow[];
+}
+
+export interface LectureSlideDeck {
+  id: string;
+  seriesBadge: string;
+  subject: string;
+  lectureLabel: string;
+  chapterTitle: string;
+  chapterTitleHindi?: string;
+  watermarkText: string;
+  pyqBannerSubject?: string;
+  language: string;
+  generationMode?: PresentationGenerationMode;
+  focusSubject?: TeacherFocusMode;
+  slides: LectureSlide[];
+  questions?: Question[];
+  createdAt?: number;
+}
+
+

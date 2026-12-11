@@ -2,8 +2,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { extractTextFromPDF } from './services/pdfService';
-import { generateQuizFromText, generateQuizFromPrompt, generateSingleQuestion, generateBatchQuestions, setUserApiKeys, verifyGeminiApiKey, KeyVerificationResult } from './services/geminiService';
-import { AppState, TabState, Quiz as QuizType, UserAnswer, StoredQuiz, BookmarkedQuestion, Category, QuizConfig, SavedQuizSession, formatDuration } from './types';
+import { generateQuizFromText, generateQuizFromPrompt, generateQuizFromImage, generateSingleQuestion, generateBatchQuestions, setUserApiKeys, verifyGeminiApiKey, KeyVerificationResult } from './services/geminiService';
+import { normalizeQuestionKey } from './services/uniqueQuestionEngine';
+import { getQuizHistory, appendQuizHistory, clearQuizHistory, getPromptQuestionHistory, appendPromptQuestionHistory } from './services/quizHistoryService';
+import { parsePromptInstructions } from './services/promptParser';
+import { AppState, TabState, Quiz as QuizType, Question, UserAnswer, StoredQuiz, BookmarkedQuestion, Category, QuizConfig, SavedQuizSession, formatDuration } from './types';
 import FileUpload from './components/FileUpload';
 import Quiz from './components/Quiz';
 import { QuizConfigModal } from './components/QuizConfigModal';
@@ -14,34 +17,47 @@ import Leaderboard from './components/Leaderboard';
 import { useAuth } from './hooks/useAuth';
 import { googleDriveService } from './services/googleDriveService';
 import { phoneStorageService } from './services/phoneStorageService';
+import { idbService } from './services/indexedDbService';
 import { PhoneStorageModal } from './components/PhoneStorageModal';
 import { AiAuditModal } from './components/AiAuditModal';
 import { AiTranslateModal } from './components/AiTranslateModal';
 import { AiExplainModal } from './components/AiExplainModal';
+import { QuestionEditorModal } from './components/QuestionEditorModal';
 import { TestSummary } from './components/TestSummary';
 import { TestSolutionsPage } from './components/TestSolutionsPage';
-import { auditAndFixQuizQuestions, translateQuizWithAi } from './services/geminiService';
+import { FlashcardModal } from './components/FlashcardModal';
+import { AchievementsDashboard } from './components/AchievementsDashboard';
+import { PptExportModal } from './components/PptExportModal';
+import { AiPresentationStudioModal } from './components/AiPresentationStudioModal';
+import { GamificationService } from './services/gamificationService';
+import { auditAndFixQuizQuestions, translateQuizWithAi, randomizeQuestionOptions, normalizeQuestionCorrectIndex } from './services/geminiService';
 import { quizSessionService } from './services/quizSessionService';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  Trophy, RefreshCcw, BookOpen, Trash2, Home, LayoutGrid, Bookmark, BookmarkCheck,
+  Trophy, Award, Presentation, RefreshCcw, BookOpen, Trash2, Home, LayoutGrid, Bookmark, BookmarkCheck,
   Sparkles, Smartphone, Star, Zap, CheckCircle2, XCircle, X, 
   MessageSquare, ArrowRight, Sun, Moon, Maximize, Play, Settings, 
-  ShieldCheck, Dna, Info, ChevronDown, ChevronUp, AlertCircle, Maximize2,
+  ShieldCheck, Dna, Info, ChevronDown, ChevronUp, ChevronRight, AlertCircle, Maximize2,
   ClipboardList, FileType, Send, Code, Brackets, Shield, Menu, Edit2, Download, MoreVertical, FolderPlus, Folder, Tag, Layers, LogOut, Globe, Plus,
   Cloud, HardDrive, CloudUpload, CloudDownload, Database, Save, Timer, RotateCcw, Brain, CheckSquare,
   Square, ArrowUp, ArrowDown, CheckCheck, MoveRight, ListFilter, ArrowUpDown,
   Search, Loader2, ExternalLink, Check, AlertTriangle, Upload,
-  Wifi, WifiOff, Languages
+  ChevronLeft, Wifi, WifiOff, Languages, Bell as BellIcon
 } from 'lucide-react';
 import { getTopicThumbnail, TopicImage } from './lib/thumbnailHelper';
 import { UserProfileSettings } from './components/UserProfileSettings';
 import { MongoDbModal } from './components/MongoDbModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { NotificationModal } from './components/NotificationModal';
+import AuthModal from './components/AuthModal';
+import JsonGuideModal from './components/JsonGuideModal';
 import { testFirestoreConnection } from './lib/firebase';
 
 const App: React.FC = () => {
-  const { user, isAdmin, loading: authLoading, login, loginAsGuest, logout, authError, updateUserProfile } = useAuth();
+
+
+
+  const { user, isAdmin, loading: authLoading, login, loginAsGuest, loginAsAdmin, loginWithId, logout, authError, updateUserProfile } = useAuth();
   
   // --- STATE HOOKS GROUPED AT THE TOP ---
   const [appState, setAppState] = useState<AppState>('IDLE');
@@ -53,9 +69,14 @@ const App: React.FC = () => {
   const [showDownloadAppModal, setShowDownloadAppModal] = useState(false);
   const [showPhoneStorageModal, setShowPhoneStorageModal] = useState(false);
   const [showMongoModal, setShowMongoModal] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [pendingUploadQuiz, setPendingUploadQuiz] = useState<QuizType | null>(null);
   const [mongoDbStatus, setMongoDbStatus] = useState<{ connected: boolean; storageType: string; counts?: any } | null>(null);
   const [showStoragePromptBanner, setShowStoragePromptBanner] = useState(false);
   const [storagePermissionGranted, setStoragePermissionGranted] = useState(phoneStorageService.getPermissionStatus() === 'granted');
+  
+
+  const isRohit = user?.email === 'rohit37816@gmail.com' || user?.email === 'rohit@2026' || user?.displayName?.toLowerCase().includes('rohit');
   
   // AI Audit, Translate and AI Explanation Modals
   const [auditTargetQuiz, setAuditTargetQuiz] = useState<QuizType | null>(null);
@@ -63,10 +84,47 @@ const App: React.FC = () => {
   const [translateTargetQuiz, setTranslateTargetQuiz] = useState<QuizType | StoredQuiz | null>(null);
   const [showAiTranslateModal, setShowAiTranslateModal] = useState(false);
   const [explainModalQuestion, setExplainModalQuestion] = useState<any | null>(null);
+  const [adminQuestionToEdit, setAdminQuestionToEdit] = useState<{ question: Question; index: number; quizId: string; quizTitle: string } | null>(null);
   const [explainModalUserSelected, setExplainModalUserSelected] = useState<number | null | undefined>(null);
   const [showAiExplainModal, setShowAiExplainModal] = useState(false);
   const [isAuditingPastedJson, setIsAuditingPastedJson] = useState(false);
 
+  // Flashcard Swipe Revision Modal State
+  const [showFlashcardModal, setShowFlashcardModal] = useState(false);
+  const [flashcardDeck, setFlashcardDeck] = useState<Question[]>([]);
+  const [flashcardTitle, setFlashcardTitle] = useState('Flashcard Revision');
+  const [flashcardSubtitle, setFlashcardSubtitle] = useState('');
+
+  const [showNotificationModal, setShowNotificationModal] = useState(false);
+  const [showPptModal, setShowPptModal] = useState(false);
+  const [pptExportQuiz, setPptExportQuiz] = useState<QuizType | StoredQuiz | null>(null);
+  const [showPresentationStudio, setShowPresentationStudio] = useState(false);
+  const [presentationStudioInitialTab, setPresentationStudioInitialTab] = useState<'ai' | 'pdf' | 'library'>('ai');
+  const [presentationStudioQuiz, setPresentationStudioQuiz] = useState<QuizType | StoredQuiz | null>(null);
+
+  const openPresentationStudio = (
+    initialTab: 'ai' | 'pdf' | 'library' = 'ai',
+    quizTarget: QuizType | StoredQuiz | null = null
+  ) => {
+    setPresentationStudioInitialTab(initialTab);
+    setPresentationStudioQuiz(quizTarget);
+    setShowPresentationStudio(true);
+  };
+
+  useEffect(() => {
+    const handleOpenPptExport = () => {
+      if (quiz) {
+        setPptExportQuiz(quiz);
+        setShowPptModal(true);
+      }
+    };
+    window.addEventListener('open-ppt-export', handleOpenPptExport as EventListener);
+    return () => {
+      window.removeEventListener('open-ppt-export', handleOpenPptExport as EventListener);
+    };
+  }, [quiz]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [notifications, setNotifications] = useState<any[]>([]);
   const [library, setLibrary] = useState<StoredQuiz[]>(() => {
     try {
       const saved = localStorage.getItem('qf_lib_v4');
@@ -140,6 +198,8 @@ const App: React.FC = () => {
   const [testingKeyIndex, setTestingKeyIndex] = useState<number | null>(null);
   const [keyStatusMap, setKeyStatusMap] = useState<Record<number, KeyVerificationResult>>({});
   const [aiPrompt, setAiPrompt] = useState('');
+  const [aiImageBase64, setAiImageBase64] = useState<string>('');
+  const [aiImageMimeType, setAiImageMimeType] = useState<string>('');
   const [aiQuestionCount, setAiQuestionCount] = useState<number>(10);
   const [pdfQuestionCount, setPdfQuestionCount] = useState(20);
   const [showPasteArea, setShowPasteArea] = useState(false);
@@ -183,12 +243,491 @@ const App: React.FC = () => {
   const [showAddQuizzesToFolderModal, setShowAddQuizzesToFolderModal] = useState(false);
   const [selectedQuizIdsToAdd, setSelectedQuizIdsToAdd] = useState<string[]>([]);
 
+  // User Isolation & Onboarding Profiling states
+  const [showProfilingModal, setShowProfilingModal] = useState<boolean>(false);
+  const [profilingName, setProfilingName] = useState<string>('');
+
+  // Admin Login and credentials states
+  const [showAdminLoginModal, setShowAdminLoginModal] = useState<boolean>(false);
+  const [adminEmailInput, setAdminEmailInput] = useState<string>('');
+  const [adminPasswordInput, setAdminPasswordInput] = useState<string>('');
+  const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
+
   // Multi-select & Bulk Move states
   const [isBulkSelectMode, setIsBulkSelectMode] = useState(false);
   const [selectedQuizIds, setSelectedQuizIds] = useState<string[]>([]);
   const [showBulkMoveModal, setShowBulkMoveModal] = useState(false);
   const [bulkMoveTargetCatId, setBulkMoveTargetCatId] = useState('');
   const [bulkMoveTargetSubCatId, setBulkMoveTargetSubCatId] = useState('');
+  const [workspaceSwipeDir, setWorkspaceSwipeDir] = useState<number>(1);
+
+  function renderImmersiveFolderWorkspace() {
+    if (selectedCategoryFilter === 'ALL') return null;
+
+    const currentFolder = categories.find(c => c.id === selectedCategoryFilter);
+    const subFolders = categories.filter(c => c.parentId === selectedCategoryFilter);
+
+    let touchStartX = 0;
+    const handleTouchStart = (e: React.TouchEvent) => {
+      touchStartX = e.targetTouches[0].clientX;
+    };
+    const handleTouchEnd = (e: React.TouchEvent) => {
+      const diff = e.changedTouches[0].clientX - touchStartX;
+      if (Math.abs(diff) > 40 && subFolders.length > 0) {
+        const subIds = ['ALL', ...subFolders.map(s => s.id)];
+        const curIdx = subIds.indexOf(selectedSubCategoryFilter);
+        if (diff > 0 && curIdx > 0) {
+          setWorkspaceSwipeDir(-1);
+          setSelectedSubCategoryFilter(subIds[curIdx - 1]);
+        } else if (diff < 0 && curIdx < subIds.length - 1) {
+          setWorkspaceSwipeDir(1);
+          setSelectedSubCategoryFilter(subIds[curIdx + 1]);
+        }
+      }
+    };
+
+    const renderFolderQuizCard = (q: QuizType) => {
+      const isSelected = selectedQuizIds.includes(q.id);
+      const fullLibraryIndex = library.findIndex(item => item.id === q.id);
+      const catObj = categories.find(c => c.id === q.categoryId);
+      const subCatObj = categories.find(c => c.id === q.subCategoryId);
+      const tIndex = fullLibraryIndex >= 0 ? fullLibraryIndex : 0;
+      const libThemes = [
+        { bg: isDarkMode ? 'bg-indigo-950/30' : 'bg-indigo-50', border: isDarkMode ? 'border-indigo-800/50' : 'border-indigo-200' },
+        { bg: isDarkMode ? 'bg-emerald-950/30' : 'bg-emerald-50', border: isDarkMode ? 'border-emerald-800/50' : 'border-emerald-200' },
+        { bg: isDarkMode ? 'bg-rose-950/30' : 'bg-rose-50', border: isDarkMode ? 'border-rose-800/50' : 'border-rose-200' },
+        { bg: isDarkMode ? 'bg-amber-950/30' : 'bg-amber-50', border: isDarkMode ? 'border-amber-800/50' : 'border-amber-200' },
+        { bg: isDarkMode ? 'bg-violet-950/30' : 'bg-violet-50', border: isDarkMode ? 'border-violet-800/50' : 'border-violet-200' }
+      ];
+      const lTheme = libThemes[tIndex % libThemes.length];
+
+      return (
+        <div 
+          key={q.id} 
+          onClick={() => isBulkSelectMode && toggleSelectQuiz(q.id)}
+          onTouchStart={() => handleQuizTouchStart(q.id)}
+          onTouchEnd={() => handleQuizTouchEnd(q.id)}
+          onTouchCancel={() => handleQuizTouchEnd(q.id)}
+          onMouseDown={() => handleQuizTouchStart(q.id)}
+          onMouseUp={() => handleQuizTouchEnd(q.id)}
+          onMouseLeave={() => handleQuizTouchEnd(q.id)}
+          className={`group border shadow-xs transition-all flex items-center p-3.5 rounded-2xl gap-3 relative ${
+            activeMenuQuizId === q.id ? 'z-50' : 'z-[1]'
+          } ${
+            isSelected
+              ? 'ring-2 ring-blue-500 bg-blue-50/90 dark:bg-blue-950/60 border-blue-400'
+              : `${lTheme.bg} ${lTheme.border}`
+          }`}
+        >
+          {isBulkSelectMode && (
+            <div className="shrink-0 pl-1" onClick={(e) => { e.stopPropagation(); toggleSelectQuiz(q.id); }}>
+              <div className={`w-5 h-5 rounded flex items-center justify-center border transition-all ${
+                isSelected ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
+              }`}>
+                {isSelected && <Check size={12} strokeWidth={3} />}
+              </div>
+            </div>
+          )}
+
+          <TopicImage 
+            title={q.title} 
+            categoryName={catObj?.name}
+            subCategoryName={subCatObj?.name}
+            customUrl={q.thumbnailUrl || catObj?.thumbnailUrl}
+            className="w-12 h-12 rounded-2xl shrink-0"
+          />
+
+          <div className="flex-1 min-w-0">
+            {editingQuizId === q.id ? (
+              <div className="flex items-center gap-1 my-0.5" onClick={e => e.stopPropagation()}>
+                <input 
+                  type="text" 
+                  value={editingTitleText} 
+                  onChange={e => setEditingTitleText(e.target.value)} 
+                  className={`w-full px-2 py-0.5 text-xs font-bold border rounded-lg outline-none focus:ring-1 focus:ring-blue-500 ${
+                    isDarkMode ? 'bg-slate-800 text-white border-slate-700' : 'bg-slate-50 text-slate-900 border-slate-200'
+                  }`}
+                />
+                <button onClick={(e) => saveRenameQuiz(q.id, e)} className="px-2 py-0.5 bg-blue-600 text-white rounded-lg text-[9px] font-black uppercase tracking-wider shrink-0">Save</button>
+              </div>
+            ) : (
+              <div>
+                <h4 className={`font-black leading-tight text-xs sm:text-sm ${isDarkMode ? 'text-slate-100' : 'text-slate-800'} truncate`} title={q.title}>
+                  {q.title}
+                </h4>
+                <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                  <span className="text-[7.5px] font-black text-slate-400 uppercase tracking-wider">
+                    {q.questions?.length || 0} Questions
+                  </span>
+                  {subCatObj && (
+                    <span className={`text-[7px] font-bold px-1.5 py-0.2 rounded-md border ${isDarkMode ? 'bg-indigo-950/60 text-indigo-300 border-indigo-900/50' : 'bg-indigo-50 text-indigo-600 border-indigo-100'}`}>
+                      {subCatObj.name}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+            <button 
+              onClick={() => handleInitiateQuiz(q)}
+              className="px-3.5 py-1.5 rounded-xl text-[10px] bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black uppercase tracking-widest hover:from-emerald-400 hover:to-teal-400 transition-all shadow-md active:scale-95 flex items-center gap-1 cursor-pointer"
+            >
+              <Play size={11} fill="currentColor" /> START
+            </button>
+
+            {isAdmin && (
+              <div className="relative">
+                <button 
+                  onClick={(e) => { e.stopPropagation(); setActiveMenuQuizId(activeMenuQuizId === q.id ? null : q.id); }}
+                  className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-all cursor-pointer"
+                  title="Admin Options"
+                >
+                  <MoreVertical size={14} />
+                </button>
+
+                {activeMenuQuizId === q.id && (
+                  <>
+                    <div 
+                      className="fixed inset-0 z-[490] bg-transparent cursor-default" 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveMenuQuizId(null);
+                      }} 
+                    />
+                    <div className="absolute right-0 top-full mt-1 w-52 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-[500] animate-in fade-in zoom-in-95 duration-150">
+                    {(q.isAiGenerated || !(q as any)._id) && (
+                      <>
+                        <button 
+                          onClick={(e) => { 
+                            e.stopPropagation();
+                            setActiveMenuQuizId(null); 
+                            publishQuizToCloud(q as any);
+                          }}
+                          className="w-full text-left px-3 py-1.5 text-[10px] font-black text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Globe size={12} className="text-amber-500" /> Publish to Cloud
+                        </button>
+                        <div className="h-px bg-slate-100 dark:bg-slate-800 my-1 mx-2" />
+                      </>
+                    )}
+                    <button 
+                      onClick={(e) => { 
+                        e.stopPropagation();
+                        setActiveMenuQuizId(null); 
+                        setTransferModalQuiz(q);
+                        setTransferCatId(q.categoryId || '');
+                        setTransferSubCatId(q.subCategoryId || '');
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-2 cursor-pointer"
+                    >
+                      <FolderPlus size={12} /> Move to Folder / Subfolder
+                    </button>
+                    <button 
+                      onClick={(e) => { 
+                        e.stopPropagation();
+                        setActiveMenuQuizId(null); 
+                        setPositionTargetQuiz(q);
+                        setPositionInputValue(fullLibraryIndex + 1);
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 flex items-center gap-2 cursor-pointer"
+                    >
+                      <ArrowUpDown size={12} /> Change Position (Rank)
+                    </button>
+                    <button 
+                      onClick={(e) => { 
+                        e.stopPropagation();
+                        setActiveMenuQuizId(null); 
+                        setAuditTargetQuiz(q);
+                        setShowAiAuditModal(true);
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-[10px] font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2 cursor-pointer"
+                    >
+                      <ShieldCheck size={12} /> AI Audit & Fix Keys
+                    </button>
+                    <button 
+                      onClick={(e) => { 
+                        e.stopPropagation();
+                        setActiveMenuQuizId(null); 
+                        setTranslateTargetQuiz(q);
+                        setShowAiTranslateModal(true);
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Languages size={12} /> AI Translate (भाषा बदलें)
+                    </button>
+                    <button 
+                      onClick={(e) => { setActiveMenuQuizId(null); startRenameQuiz(q, e); }}
+                      className="w-full text-left px-3 py-1.5 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Edit2 size={12} /> Rename
+                    </button>
+                    <div className="h-px bg-slate-100 dark:bg-slate-800 my-1 mx-2" />
+                    <button 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveMenuQuizId(null); 
+                        setQuizToDelete(q.id);
+                      }} 
+                      className="w-full text-left px-3 py-1.5 text-[10px] font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Trash2 size={12} /> Delete Quiz
+                    </button>
+                  </div>
+                </>
+              )}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    };
+
+    const filteredFolderQuizzes = library.filter(q => {
+      const matchesMainCat = q.categoryId === selectedCategoryFilter;
+      const matchesSubCat = selectedSubCategoryFilter === 'ALL' ? true : q.subCategoryId === selectedSubCategoryFilter;
+      const matchesSearch = !librarySearchQuery.trim() || q.title.toLowerCase().includes(librarySearchQuery.toLowerCase());
+      return matchesMainCat && matchesSubCat && matchesSearch;
+    });
+
+    return (
+      <motion.div
+        key="immersive-folder-workspace"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        initial={{ x: '100%', opacity: 0.95 }}
+        animate={{ x: 0, opacity: 1 }}
+        exit={{ x: '100%', opacity: 0.95 }}
+        transition={{ type: 'spring', damping: 28, stiffness: 220 }}
+        className={`fixed inset-0 z-[250] w-full h-full flex flex-col overflow-y-auto overflow-x-hidden ${
+          isDarkMode ? 'bg-[#090a0f] text-white' : 'bg-slate-50 text-slate-900'
+        }`}
+      >
+        {/* Workspace Top Header */}
+        <div className={`p-4 border-b sticky top-0 z-10 backdrop-blur-md flex items-center justify-between gap-3 ${
+          isDarkMode ? 'bg-slate-950/80 border-slate-800' : 'bg-white/80 border-slate-200'
+        }`}>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => {
+                if (selectedSubCategoryFilter !== 'ALL' && subFolders.length > 0) {
+                  setWorkspaceSwipeDir(-1);
+                  setSelectedSubCategoryFilter('ALL');
+                } else {
+                  setSelectedCategoryFilter('ALL');
+                }
+              }}
+              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer flex items-center gap-1 text-xs font-bold"
+            >
+              <ChevronLeft size={16} /> Back
+            </button>
+            <div className="flex items-center gap-2">
+              <span className="text-2xl">{currentFolder?.icon || '📁'}</span>
+              <div>
+                <h3 className="text-base font-black uppercase tracking-tight leading-tight">{currentFolder?.name || 'Folder'}</h3>
+                <span className="text-[10px] text-slate-400 font-bold">
+                  {selectedSubCategoryFilter === 'ALL' && subFolders.length > 0 
+                    ? `${subFolders.length} Subfolders` 
+                    : `${filteredFolderQuizzes.length} Tests Available`}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => {
+                setSelectedSubCategoryFilter('ALL');
+                setSelectedCategoryFilter('ALL');
+              }}
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white transition-all cursor-pointer"
+            >
+              <X size={20} />
+            </button>
+          </div>
+        </div>
+
+        {/* Subfolder Horizontal Navigation Bar */}
+        {subFolders.length > 0 && (
+          <div className={`p-3 border-b flex items-center gap-2 overflow-x-auto no-scrollbar ${
+            isDarkMode ? 'bg-slate-900/50 border-slate-800' : 'bg-slate-100/50 border-slate-200'
+          }`}>
+            <button
+              onClick={() => {
+                setWorkspaceSwipeDir(-1);
+                setSelectedSubCategoryFilter('ALL');
+              }}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap ${
+                selectedSubCategoryFilter === 'ALL'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : isDarkMode ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-white text-slate-700 border border-slate-200'
+              }`}
+            >
+              📂 All Subfolders
+            </button>
+            {subFolders.map(sub => (
+              <button
+                key={sub.id}
+                onClick={() => {
+                  setWorkspaceSwipeDir(1);
+                  setSelectedSubCategoryFilter(sub.id);
+                }}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap flex items-center gap-1.5 ${
+                  selectedSubCategoryFilter === sub.id
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : isDarkMode ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-white text-slate-700 border border-slate-200'
+                }`}
+              >
+                <span>{sub.icon || '📂'}</span>
+                <span>{sub.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Folder Content Canvas with Directional Slide Transitions */}
+        <div className="p-4 sm:p-6 flex-1 overflow-y-auto">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={selectedSubCategoryFilter}
+              initial={{ x: workspaceSwipeDir * 70, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: -workspaceSwipeDir * 70, opacity: 0 }}
+              transition={{ type: 'spring', damping: 26, stiffness: 260 }}
+              className="w-full"
+            >
+              {selectedSubCategoryFilter === 'ALL' && subFolders.length > 0 ? (
+                /* SHOW ONLY SUBFOLDERS LIST WHEN "ALL SUBFOLDERS" IS SELECTED */
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <h4 className="text-xs font-black uppercase tracking-wider text-slate-400">
+                        My Subfolders ({subFolders.length})
+                      </h4>
+                      {isAdmin && (
+                        <button
+                          onClick={() => {
+                            setNewFolderParentId(selectedCategoryFilter);
+                            setNewFolderName('');
+                            setShowCreateFolderModal(true);
+                          }}
+                          className="px-2.5 py-1 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-[9.5px] uppercase tracking-wider flex items-center gap-1 shadow-xs active:scale-95 transition-all cursor-pointer"
+                          title="Admin Only: Create a new subfolder"
+                        >
+                          <FolderPlus size={11} />
+                          <span>+ Create Subfolder</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider hidden xs:inline">
+                      Swipe left/right or tap a subfolder
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3 sm:gap-4">
+                    {subFolders.map((sub) => {
+                      const subQuizzes = library.filter(q => q.subCategoryId === sub.id || q.categoryId === sub.id);
+                      return (
+                        <div
+                          key={sub.id}
+                          onClick={() => {
+                            setWorkspaceSwipeDir(1);
+                            setSelectedSubCategoryFilter(sub.id);
+                          }}
+                          className={`p-4 rounded-2xl border transition-all cursor-pointer hover:scale-[1.02] active:scale-95 flex flex-col items-center justify-center gap-2 text-center group ${
+                            isDarkMode 
+                              ? 'bg-slate-900/80 border-slate-800 hover:border-blue-500/60 shadow-lg' 
+                              : 'bg-white border-slate-200 shadow-sm hover:border-blue-400'
+                          }`}
+                        >
+                          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-500/20 to-indigo-500/20 text-blue-500 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform shadow-inner">
+                            {sub.icon || '📂'}
+                          </div>
+                          <div className="w-full min-w-0">
+                            <h4 className="font-extrabold text-xs text-slate-800 dark:text-slate-100 group-hover:text-blue-500 transition-colors truncate">
+                              {sub.name}
+                            </h4>
+                            <span className="text-[10px] text-slate-400 font-bold">
+                              {subQuizzes.length} {subQuizzes.length === 1 ? 'Test' : 'Tests'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                /* SHOW TESTS/QUIZZES WHEN A SPECIFIC SUBFOLDER IS SELECTED (OR IF NO SUBFOLDERS EXIST) */
+                filteredFolderQuizzes.length === 0 ? (
+                  <div className="text-center py-16 opacity-50 flex flex-col items-center gap-2">
+                    <span className="text-4xl">{currentFolder?.icon || '📁'}</span>
+                    <p className="text-xs font-bold uppercase tracking-wider">No tests found in this subfolder</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {filteredFolderQuizzes.map(q => renderFolderQuizCard(q))}
+                  </div>
+                )
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </div>
+      </motion.div>
+    );
+  }
+
+  useEffect(() => {
+    if (!user) return;
+    
+    const fetchNotifications = async () => {
+      try {
+        const res = await fetch(`/api/notifications?userId=${user.uid}`);
+        if (res.ok) {
+          const data = await res.json();
+          setNotifications(data);
+        }
+      } catch (e) {}
+    };
+
+    fetchNotifications();
+    const interval = setInterval(fetchNotifications, 60000); // Poll every minute
+    return () => clearInterval(interval);
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    
+    const updatePresence = async () => {
+      try {
+        await fetch('/api/users/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: user.uid,
+            email: user.email,
+            name: user.displayName,
+            role: isAdmin ? 'admin' : 'user'
+          })
+        });
+      } catch (e) {}
+    };
+
+    const interval = setInterval(updatePresence, 120000); // Every 2 mins
+    return () => clearInterval(interval);
+  }, [user, isAdmin]);
+
+  const handleMarkAsRead = async (notifId: string) => {
+    if (!user) return;
+    try {
+      await fetch('/api/notifications/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notifId, userId: user.uid })
+      });
+      setNotifications(prev => prev.map(n => n.id === notifId ? { ...n, readBy: [...n.readBy, user.uid] } : n));
+    } catch (e) {}
+  };
 
   // Position change modal states
   const [positionTargetQuiz, setPositionTargetQuiz] = useState<StoredQuiz | null>(null);
@@ -216,14 +755,67 @@ const App: React.FC = () => {
     testDurationMinutes: 0
   });
 
-  // --- USE-EFFECT FOR SOLUTIONS (PLACED AFTER STATES) ---
+  const [recentTestIds, setRecentTestIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('qf_recent_tests_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  });
+
+  const addToRecentTests = (quizId: string) => {
+    try {
+      const raw = localStorage.getItem('qf_recent_tests_v1');
+      const recent: string[] = raw ? JSON.parse(raw) : [];
+      const updated = [quizId, ...recent.filter(id => id !== quizId)].slice(0, 3);
+      localStorage.setItem('qf_recent_tests_v1', JSON.stringify(updated));
+      setRecentTestIds(updated);
+    } catch (e) {
+      console.warn("Failed to save to recent tests:", e);
+    }
+  };
+
+  const hasPausedSession = (quizId?: string, quizTitle?: string) => {
+    try {
+      const devId = localStorage.getItem('qf_device_id') || 'default';
+      const mapRaw = localStorage.getItem(`qf_saved_quiz_sessions_map_${devId}_v1`);
+      if (mapRaw) {
+        const map = JSON.parse(mapRaw);
+        if (quizId && map[quizId]) return true;
+        if (quizTitle && map[quizTitle]) return true;
+      }
+    } catch (e) {}
+    return false;
+  };
+
+  // --- USE-EFFECT FOR SOLUTIONS & FLASHCARDS ---
   useEffect(() => {
     const handleOpenDetailedSolutions = () => {
       setShowDetailedSolutions(true);
     };
+    const handleOpenFlashcardsIncorrect = () => {
+      if (!quiz || !results) return;
+      const wrong = quiz.questions.filter((_, idx) => {
+        const ans = results[idx];
+        return ans && ans.selectedOptionIndex !== null && ans.selectedOptionIndex !== undefined && !ans.isCorrect;
+      });
+      if (wrong.length > 0) {
+        setFlashcardDeck(wrong);
+        setFlashcardTitle("Mistakes Revision Flashcards");
+        setFlashcardSubtitle(`${wrong.length} Incorrect Questions • ${quiz.title}`);
+        setShowFlashcardModal(true);
+      }
+    };
     window.addEventListener('open-detailed-solutions', handleOpenDetailedSolutions);
-    return () => window.removeEventListener('open-detailed-solutions', handleOpenDetailedSolutions);
-  }, []);
+    window.addEventListener('open-flashcards-incorrect', handleOpenFlashcardsIncorrect);
+    return () => {
+      window.removeEventListener('open-detailed-solutions', handleOpenDetailedSolutions);
+      window.removeEventListener('open-flashcards-incorrect', handleOpenFlashcardsIncorrect);
+    };
+  }, [quiz, results]);
 
   // --- ONLINE / OFFLINE CONNECTIVITY LISTENER ---
   useEffect(() => {
@@ -243,6 +835,18 @@ const App: React.FC = () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
+  }, []);
+
+  // --- DEVICE ID & PROFILE ONBOARDING VERIFICATION ---
+  useEffect(() => {
+    try {
+      const existingDevId = localStorage.getItem('qf_device_id');
+      if (!existingDevId) {
+        setShowProfilingModal(true);
+      }
+    } catch (e) {
+      console.warn("Local storage check failed", e);
+    }
   }, []);
 
   // --- GOOGLE DRIVE & PERSISTENCE HELPERS ---
@@ -294,7 +898,7 @@ const App: React.FC = () => {
       if (data) {
         if (data.library) {
           setLibrary(data.library);
-          localStorage.setItem('qf_lib_v4', JSON.stringify(data.library));
+          phoneStorageService.saveItem('qf_lib_v4', data.library);
         }
         if (data.bookmarks) {
           setBookmarks(data.bookmarks);
@@ -324,17 +928,28 @@ const App: React.FC = () => {
 
   // Checks if a quiz already has paused progress; if yes, shows Resume or Start Fresh modal
   const handleInitiateQuiz = (targetQuiz: QuizType) => {
-    // Sanitize question IDs to ensure they are strictly unique
+    if (!targetQuiz) return;
+    const quizId = targetQuiz.id || crypto.randomUUID();
+    // Save to recent tests history
+    addToRecentTests(quizId);
+
+    // Sanitize question IDs to ensure they are strictly unique and never undefined
     const seenIds = new Set<string>();
-    const sanitizedQuestions = targetQuiz.questions.map(q => {
-      let id = q.id;
+    const rawQuestions = Array.isArray(targetQuiz.questions) ? targetQuiz.questions : [];
+    const sanitizedQuestions = rawQuestions.filter(Boolean).map((q, idx) => {
+      let id = q?.id;
       if (!id || seenIds.has(id)) {
-        id = crypto.randomUUID();
+        id = `q_${Date.now()}_${idx}_${crypto.randomUUID().slice(0, 8)}`;
       }
       seenIds.add(id);
-      return { ...q, id };
+      return { 
+        ...q, 
+        id,
+        options: Array.isArray(q.options) ? q.options : ['A', 'B', 'C', 'D'],
+        correctAnswerIndex: typeof q.correctAnswerIndex === 'number' ? q.correctAnswerIndex : 0
+      };
     });
-    const sanitizedQuiz = { ...targetQuiz, questions: sanitizedQuestions };
+    const sanitizedQuiz = { ...targetQuiz, id: quizId, questions: sanitizedQuestions };
 
     const saved = quizSessionService.getSessionForQuiz(sanitizedQuiz);
     if (saved && (saved.currentQuestionIndex > 0 || (saved.userAnswers && saved.userAnswers.length > 0) || (saved.timer && saved.timer > 0))) {
@@ -541,7 +1156,7 @@ const App: React.FC = () => {
   const handleDataImported = (data: { library?: StoredQuiz[]; bookmarks?: BookmarkedQuestion[]; categories?: Category[]; pausedSession?: SavedQuizSession; savedSessions?: Record<string, SavedQuizSession> }) => {
     if (data.library && Array.isArray(data.library)) {
       setLibrary(data.library);
-      localStorage.setItem('qf_lib_v4', JSON.stringify(data.library));
+      phoneStorageService.saveItem('qf_lib_v4', data.library);
       // Sync imported quizzes to MongoDB in background
       data.library.forEach(q => {
         fetch('/api/quizzes', {
@@ -600,35 +1215,179 @@ const App: React.FC = () => {
     if (savedLib) {
       const lib = JSON.parse(savedLib);
       const updated = lib.map((q: StoredQuiz) => q.id === id ? { ...q, title: editingTitleText.trim() } : q);
-      localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+      phoneStorageService.saveItem('qf_lib_v4', updated);
     }
     setLibrary(prev => prev.map(q => q.id === id ? { ...q, title: editingTitleText.trim() } : q));
     setEditingQuizId(null);
     setEditingTitleText('');
   };
 
+    const handleUpdateQuizQuestion = async (quizId: string, questionIndex: number, updatedQuestion: Question) => {
+    // 1. Update library state immediately
+    setLibrary(prev => {
+      const updated = prev.map(q => {
+        if (q.id === quizId && q.questions) {
+          const newQs = [...q.questions];
+          newQs[questionIndex] = updatedQuestion;
+          return { ...q, questions: newQs, updatedAt: Date.now() };
+        }
+        return q;
+      });
+      phoneStorageService.saveItem('qf_lib_v4', updated);
+      localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+      return updated;
+    });
+
+    // 2. Update active quiz if currently playing or reviewing
+    if (quiz && quiz.id === quizId) {
+      setQuiz(prev => {
+        if (!prev) return prev;
+        const newQs = [...(prev.questions || [])];
+        newQs[questionIndex] = updatedQuestion;
+        return { ...prev, questions: newQs };
+      });
+    }
+
+    // 3. Save to backend database
+    try {
+      const currentTargetQuiz = library.find(q => q.id === quizId) || quiz;
+      if (currentTargetQuiz) {
+        const questions = [...(currentTargetQuiz.questions || [])];
+        questions[questionIndex] = updatedQuestion;
+        await fetch(`/api/quizzes/${quizId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ questions, updatedAt: Date.now() })
+        });
+      }
+    } catch (err) {
+      console.warn('Backend question sync delayed:', err);
+    }
+
+    setSuccessMessage('✓ Question & Options updated successfully!');
+    setTimeout(() => setSuccessMessage(null), 3000);
+  };
+
+  const handleAutoSaveExplanation = async (newExplanation: string, questionId?: string) => {
+    if (!explainModalQuestion) return;
+    const targetQId = questionId || explainModalQuestion.id;
+    const targetQText = explainModalQuestion.question;
+    const targetQTextClean = targetQText?.trim().toLowerCase();
+    explainModalQuestion.explanation = newExplanation;
+    explainModalQuestion.explanationEnglish = newExplanation;
+
+    // 1. Immediately call backend /api/quizzes/save-explanation to update local_db.json on disk & MongoDB
+    try {
+      fetch('/api/quizzes/save-explanation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quizId: quiz?.id,
+          questionId: targetQId,
+          questionText: targetQText,
+          explanation: newExplanation
+        })
+      }).catch(() => {});
+    } catch (_) {}
+
+    // 2. Update library in memory & persistent client storage
+    setLibrary(prev => {
+      let modified = false;
+      const updated = prev.map(q => {
+        if (q.questions && Array.isArray(q.questions)) {
+          const isTargetQuiz = quiz?.id ? (String(q.id) === String(quiz.id)) : true;
+          let quizModified = false;
+          const updatedQs = q.questions.map(item => {
+            const idMatch = targetQId && item.id && (String(item.id) === String(targetQId));
+            const textMatch = targetQTextClean && item.question && (item.question.trim().toLowerCase() === targetQTextClean);
+            if (idMatch || (isTargetQuiz && textMatch) || (!quiz?.id && textMatch)) {
+              quizModified = true;
+              modified = true;
+              return {
+                ...item,
+                explanation: newExplanation,
+                explanationEnglish: newExplanation
+              };
+            }
+            return item;
+          });
+
+          if (quizModified) {
+            return { ...q, questions: updatedQs, updatedAt: Date.now() };
+          }
+        }
+        return q;
+      });
+      if (modified) {
+        phoneStorageService.saveItem('qf_lib_v4', updated);
+        try { localStorage.setItem('qf_lib_v4', JSON.stringify(updated)); } catch (_) {}
+      }
+      return updated;
+    });
+
+    // 3. Update active quiz questions state if currently in a quiz or results page
+    if (quiz) {
+      setQuiz(prev => {
+        if (!prev || !prev.questions) return prev;
+        const newQs = prev.questions.map(item => {
+          const idMatch = targetQId && item.id && (String(item.id) === String(targetQId));
+          const textMatch = targetQTextClean && item.question && (item.question.trim().toLowerCase() === targetQTextClean);
+          if (idMatch || textMatch) {
+            return { ...item, explanation: newExplanation, explanationEnglish: newExplanation };
+          }
+          return item;
+        });
+        return { ...prev, questions: newQs };
+      });
+    }
+
+    setSuccessMessage('✓ AI Explanation auto-saved to question permanently!');
+    setTimeout(() => setSuccessMessage(null), 4000);
+  };
+
   const transferQuizCategory = async (id: string, newCategoryId: string, newSubCategoryId: string = '') => {
+    const cleanCatId = newCategoryId || '';
+    const cleanSubCatId = newSubCategoryId || '';
+
+    // 1. Update library in state and offline storage immediately
+    setLibrary(prev => {
+      const updated = prev.map(q => q.id === id ? { 
+        ...q, 
+        categoryId: cleanCatId || undefined, 
+        subCategoryId: cleanSubCatId || undefined,
+        updatedAt: Date.now()
+      } : q);
+      phoneStorageService.saveItem('qf_lib_v4', updated);
+      localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+      return updated;
+    });
+
+    // 2. Sync to backend MongoDB server
     try {
       await fetch(`/api/quizzes/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ categoryId: newCategoryId || '', subCategoryId: newSubCategoryId || '' })
+        body: JSON.stringify({ 
+          categoryId: cleanCatId, 
+          subCategoryId: cleanSubCatId,
+          updatedAt: Date.now()
+        })
       });
     } catch(err) {
-      console.error(err);
+      console.error('Server sync error on transfer:', err);
     }
 
-    const savedLib = localStorage.getItem('qf_lib_v4');
-    if (savedLib) {
-      const lib = JSON.parse(savedLib);
-      const updated = lib.map((q: StoredQuiz) => q.id === id ? { ...q, categoryId: newCategoryId, subCategoryId: newSubCategoryId } : q);
-      localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
-    }
-    setLibrary(prev => prev.map(q => q.id === id ? { ...q, categoryId: newCategoryId, subCategoryId: newSubCategoryId } : q));
     setTransferModalQuiz(null);
+    setSuccessMessage('✓ Test successfully moved to destination folder!');
+    setTimeout(() => setSuccessMessage(null), 3000);
   };
 
   const handleCreateFolder = async () => {
+    if (!isAdmin) {
+      setError("Only Admins can create folders!");
+      setTimeout(() => setError(null), 3500);
+      return;
+    }
     if (!newFolderName.trim()) return;
     try {
       const folderId = 'cat_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
@@ -654,8 +1413,7 @@ const App: React.FC = () => {
 
       if (res.ok) {
         const savedCat = await res.json();
-        // Update state with server version if needed
-        fetchCategories();
+        // Update local state if needed (optional)
       }
 
       setSuccessMessage(`✓ Folder "${newFolderName.trim()}" created and synced to Database!`);
@@ -672,6 +1430,11 @@ const App: React.FC = () => {
   };
 
   const handleUpdateFolder = async () => {
+    if (!isAdmin) {
+      setSuccessMessage("Only admins can rename folders!");
+      setTimeout(() => setSuccessMessage(null), 3000);
+      return;
+    }
     if (!folderToEdit || !editFolderName.trim()) return;
     const folderId = folderToEdit.id;
     const updatedName = editFolderName.trim();
@@ -696,6 +1459,11 @@ const App: React.FC = () => {
   };
 
   const handleDeleteFolder = async (folderId: string) => {
+    if (!isAdmin) {
+      setSuccessMessage("Only admins can delete folders!");
+      setTimeout(() => setSuccessMessage(null), 3000);
+      return;
+    }
     try {
       const target = categories.find(c => c.id === folderId);
       
@@ -710,6 +1478,22 @@ const App: React.FC = () => {
 
       const allFolderIds = Array.from(new Set([folderId, ...getAllDescendantsLocally(folderId)]));
 
+      const deletedFolderIds = JSON.parse(localStorage.getItem('qf_deleted_folder_ids') || '[]');
+      allFolderIds.forEach(fId => {
+        if (!deletedFolderIds.includes(fId)) deletedFolderIds.push(fId);
+      });
+      localStorage.setItem('qf_deleted_folder_ids', JSON.stringify(deletedFolderIds));
+
+      const deletedQuizIds = JSON.parse(localStorage.getItem('qf_deleted_quiz_ids') || '[]');
+      const quizzesToDelete = library.filter(q => 
+        (q.categoryId && allFolderIds.includes(q.categoryId)) ||
+        (q.subCategoryId && allFolderIds.includes(q.subCategoryId))
+      );
+      quizzesToDelete.forEach(q => {
+        if (!deletedQuizIds.includes(q.id)) deletedQuizIds.push(q.id);
+      });
+      localStorage.setItem('qf_deleted_quiz_ids', JSON.stringify(deletedQuizIds));
+
       const updatedCats = categories.filter(c => !allFolderIds.includes(c.id));
       setCategories(updatedCats);
       localStorage.setItem('qf_categories', JSON.stringify(updatedCats));
@@ -721,7 +1505,6 @@ const App: React.FC = () => {
         (!q.subCategoryId || !allFolderIds.includes(q.subCategoryId))
       );
       setLibrary(updatedLib);
-      localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
       phoneStorageService.saveItem('qf_lib_v4', updatedLib);
 
       // Permanently delete folder and all tests inside from MongoDB backend
@@ -756,7 +1539,7 @@ const App: React.FC = () => {
       return q;
     });
     setLibrary(updatedLib);
-    localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
+    phoneStorageService.saveItem('qf_lib_v4', updatedLib);
 
     // Sync to MongoDB in background
     fetch('/api/mongodb/sync', {
@@ -795,6 +1578,7 @@ const App: React.FC = () => {
   const showTopMenuRef = useRef(showTopMenu);
   const activeMenuQuizIdRef = useRef(activeMenuQuizId);
   const editingQuizIdRef = useRef(editingQuizId);
+  const showPresentationStudioRef = useRef(showPresentationStudio);
   const lastBackPressTime = useRef<number>(0);
   const generationCancelledRef = useRef<boolean>(false);
 
@@ -815,6 +1599,7 @@ const App: React.FC = () => {
   useEffect(() => { showTopMenuRef.current = showTopMenu; }, [showTopMenu]);
   useEffect(() => { activeMenuQuizIdRef.current = activeMenuQuizId; }, [activeMenuQuizId]);
   useEffect(() => { editingQuizIdRef.current = editingQuizId; }, [editingQuizId]);
+  useEffect(() => { showPresentationStudioRef.current = showPresentationStudio; }, [showPresentationStudio]);
 
   // Push history state whenever any modal or overlay opens so system back closes it
   useEffect(() => {
@@ -830,7 +1615,8 @@ const App: React.FC = () => {
       showPasteArea ||
       showJsonInfo ||
       showTopMenu ||
-      activeMenuQuizId
+      activeMenuQuizId ||
+      showPresentationStudio
     ) {
       window.history.pushState({ app: 'quizflash', modal: true }, '');
     }
@@ -846,7 +1632,8 @@ const App: React.FC = () => {
     showPasteArea,
     showJsonInfo,
     showTopMenu,
-    activeMenuQuizId
+    activeMenuQuizId,
+    showPresentationStudio
   ]);
 
   // Push history state when category filter is selected
@@ -929,6 +1716,10 @@ const App: React.FC = () => {
         setEditingQuizId(null);
         return;
       }
+      if (showPresentationStudioRef.current) {
+        setShowPresentationStudio(false);
+        return;
+      }
 
       // 3. If on RESULTS screen (Test Summary), return to HOME
       if (appStateRef.current === 'RESULTS') {
@@ -992,6 +1783,18 @@ const App: React.FC = () => {
     // 0. Automatically request and activate persistent phone storage for offline use
     phoneStorageService.requestPermission().catch(() => {});
 
+    // Asynchronously load from IndexedDB (unlimited storage) to ensure all tests are recovered
+    idbService.get<StoredQuiz[]>('qf_lib_v4').then(idbQuizzes => {
+      if (Array.isArray(idbQuizzes) && idbQuizzes.length > 0) {
+        setLibrary(prev => {
+          if (prev.length === 0 || idbQuizzes.length > prev.length) {
+            return deduplicateLibrary([...idbQuizzes, ...prev]);
+          }
+          return prev;
+        });
+      }
+    }).catch(() => {});
+
     // 1. Immediate Local Load (for low internet/offline speed)
     const savedLib = localStorage.getItem('qf_lib_v4');
     const savedCats = localStorage.getItem('qf_categories');
@@ -1004,7 +1807,6 @@ const App: React.FC = () => {
         const parsed = JSON.parse(savedLib);
         localQuizzes = deduplicateLibrary(parsed);
         setLibrary(localQuizzes);
-        localStorage.setItem('qf_lib_v4', JSON.stringify(localQuizzes));
         phoneStorageService.saveItem('qf_lib_v4', localQuizzes);
       } catch (e) {}
     }
@@ -1016,7 +1818,9 @@ const App: React.FC = () => {
     }
 
     // 2. Perform background auto-sync of local data to MongoDB on startup
-    if (localQuizzes.length > 0 || localCats.length > 0) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      console.log("[QuizFlash PWA] Running in Offline Mode. Tests & categories loaded instantly from phone storage.");
+    } else if (localQuizzes.length > 0 || localCats.length > 0) {
       fetch('/api/mongodb/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1048,6 +1852,7 @@ const App: React.FC = () => {
   }, []);
 
   const fetchMongoStatus = async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
       const res = await fetch('/api/mongodb/status');
       if (res.ok) {
@@ -1058,10 +1863,15 @@ const App: React.FC = () => {
   };
 
   const fetchCategories = async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
       const res = await fetch('/api/categories');
       if (res.ok) {
+        const storageMode = res.headers.get('X-Storage-Mode');
         const dbCats = await res.json();
+        if (storageMode !== 'mongodb' && (!Array.isArray(dbCats) || dbCats.length === 0)) {
+          return;
+        }
         const userCats = Array.isArray(dbCats) ? dbCats.filter((c: any) => 
           !c.id?.startsWith('cat_gk') && !c.id?.startsWith('sub_gk_') && 
           !c.id?.startsWith('cat_sci') && !c.id?.startsWith('sub_sci_') && 
@@ -1146,6 +1956,8 @@ const App: React.FC = () => {
   // Client-side deduplication utility to ensure no duplicate quizzes in state or storage
   const deduplicateLibrary = (quizzes: StoredQuiz[]): StoredQuiz[] => {
     if (!Array.isArray(quizzes)) return [];
+    const deletedQuizIds = JSON.parse(localStorage.getItem('qf_deleted_quiz_ids') || '[]');
+    const deletedFolderIds = JSON.parse(localStorage.getItem('qf_deleted_folder_ids') || '[]');
     const seenIds = new Set<string>();
     const seenFingerprints = new Set<string>();
     const result: StoredQuiz[] = [];
@@ -1153,12 +1965,19 @@ const App: React.FC = () => {
     for (const q of quizzes) {
       if (!q) continue;
       const id = (q.id || '').toString().trim();
-      if (!id || seenIds.has(id)) continue;
+      if (!id || seenIds.has(id) || deletedQuizIds.includes(id)) continue;
 
-      const titleNorm = (q.title || '').toString().trim().toLowerCase();
-      const qCount = Array.isArray(q.questions) ? q.questions.length : 0;
-      const firstQText = (Array.isArray(q.questions) && q.questions[0]?.question)
-        ? q.questions[0].question.toString().trim().toLowerCase().slice(0, 50)
+      let catId = q.categoryId;
+      let subCatId = q.subCategoryId;
+      if (catId && deletedFolderIds.includes(catId)) catId = undefined;
+      if (subCatId && deletedFolderIds.includes(subCatId)) subCatId = undefined;
+
+      const cleanedQ = { ...q, categoryId: catId, subCategoryId: subCatId };
+
+      const titleNorm = (cleanedQ.title || '').toString().trim().toLowerCase();
+      const qCount = Array.isArray(cleanedQ.questions) ? cleanedQ.questions.length : 0;
+      const firstQText = (Array.isArray(cleanedQ.questions) && cleanedQ.questions[0]?.question)
+        ? cleanedQ.questions[0].question.toString().trim().toLowerCase().slice(0, 50)
         : '';
       const fingerprint = `${titleNorm}___${qCount}___${firstQText}`;
 
@@ -1168,19 +1987,32 @@ const App: React.FC = () => {
 
       seenIds.add(id);
       if (fingerprint && fingerprint !== '___0___') seenFingerprints.add(fingerprint);
-      result.push(q);
+      result.push(cleanedQ);
     }
     return result;
   };
 
   const fetchQuizzes = async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const savedLib = localStorage.getItem('qf_lib_v4');
+      if (savedLib) {
+        try {
+          const cleanQuizzes = deduplicateLibrary(JSON.parse(savedLib));
+          setLibrary(cleanQuizzes);
+        } catch (_) {}
+      }
+      return;
+    }
     try {
       const res = await fetch('/api/quizzes');
       if (res.ok) {
+        const storageMode = res.headers.get('X-Storage-Mode');
         const dbQuizzes = await res.json();
+        if (storageMode !== 'mongodb' && (!Array.isArray(dbQuizzes) || dbQuizzes.length === 0)) {
+          return;
+        }
         const cleanQuizzes = deduplicateLibrary(dbQuizzes);
-        // Persist deduplicated list to phone storage & localStorage
-        localStorage.setItem('qf_lib_v4', JSON.stringify(cleanQuizzes));
+        // Persist deduplicated list safely to phone storage & IndexedDB
         phoneStorageService.saveItem('qf_lib_v4', cleanQuizzes);
         setLibrary(cleanQuizzes);
       }
@@ -1194,77 +2026,45 @@ const App: React.FC = () => {
     }
   };
 
-  const ensureAiFolder = async (currentCats: Category[]): Promise<{ aiFolder: Category; allCats: Category[] }> => {
-    let existing = currentCats.find(c =>
-      c.id === 'cat_ai_quizzes' ||
-      (c.name && (c.name.trim().toLowerCase() === 'ai quiz' || c.name.trim().toLowerCase() === 'ai quizzes'))
-    );
-    if (existing) {
-      return { aiFolder: existing, allCats: currentCats };
+  const saveToLibrary = async (newQuiz: QuizType, isAi: boolean = false) => {
+    if (isAi || newQuiz.isAiGenerated) {
+      newQuiz.isAiGenerated = true;
+      
+      // Bypass folder selection for AI quizzes, save to 'AI Quizzes' folder unless deleted
+      const deletedFolderIds = JSON.parse(localStorage.getItem('qf_deleted_folder_ids') || '[]');
+      const isAiFolderDeleted = deletedFolderIds.includes('cat_ai_quizzes');
+      let aiFolderId = isAiFolderDeleted ? undefined : categories.find(c => c.name?.toLowerCase().includes("ai quiz") || c.id === 'cat_ai_quizzes')?.id;
+      
+      if (!aiFolderId && !isAiFolderDeleted) {
+        const newAiFolder = {
+          id: "cat_ai_quizzes",
+          name: "AI Quizzes",
+          parentId: null,
+          icon: "🤖",
+          createdAt: Date.now()
+        };
+        setCategories(prev => {
+          const next = [newAiFolder, ...prev];
+          localStorage.setItem("qf_categories", JSON.stringify(next));
+          phoneStorageService.saveItem("qf_categories", next);
+          return next;
+        });
+        aiFolderId = newAiFolder.id;
+      }
+      
+      newQuiz.categoryId = aiFolderId;
+      newQuiz.subCategoryId = undefined;
+      
+      await handleFinalizeUpload(newQuiz);
+      return;
     }
-    const newAiFolder: Category = {
-      id: 'cat_ai_quizzes',
-      name: 'AI Quiz',
-      parentId: null,
-      icon: '🤖',
-      createdAt: Date.now()
-    };
-    const allCats = [newAiFolder, ...currentCats];
-    setCategories(allCats);
-    localStorage.setItem('qf_categories', JSON.stringify(allCats));
-
-    try {
-      await fetch('/api/categories', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newAiFolder)
-      });
-    } catch (e) {
-      console.warn("Could not sync AI Quiz folder to MongoDB:", e);
-    }
-    return { aiFolder: newAiFolder, allCats };
+    setPendingUploadQuiz(newQuiz);
   };
 
-  const saveToLibrary = async (newQuiz: QuizType, isAi: boolean = false) => {
+  const handleFinalizeUpload = async (newQuiz: QuizType) => {
+    setPendingUploadQuiz(null);
     try {
       setAppState('PROCESSING_PDF');
-
-      // If imported/uploaded quiz is not bilingual, auto translate to Hindi with AI
-      if (newQuiz.questions && newQuiz.questions.length > 0) {
-        const needsTranslation = newQuiz.questions.some(
-          (q: any) => !q.questionHindi || !q.optionsHindi || q.optionsHindi.length === 0
-        );
-        if (needsTranslation && isOnline) {
-          try {
-            const translatedQuestions = await translateQuizWithAi(newQuiz.questions, 'Hindi');
-            if (translatedQuestions && translatedQuestions.length > 0) {
-              newQuiz = {
-                ...newQuiz,
-                questions: translatedQuestions,
-                language: 'Bilingual (Hindi/English)',
-                lastTranslatedAt: Date.now()
-              };
-            }
-          } catch (trErr) {
-            console.warn("Auto AI translation skipped for import:", trErr);
-          }
-        }
-      }
-
-      // If quiz is AI generated or isAi is set, route to "AI Quiz" folder
-      if (isAi || newQuiz.isAiGenerated) {
-        newQuiz.isAiGenerated = true;
-        if (!newQuiz.categoryId) {
-          const { aiFolder } = await ensureAiFolder(categories);
-          newQuiz.categoryId = aiFolder.id;
-        }
-      }
-
-      if (isAdmin && adminCategoryId) {
-        newQuiz.categoryId = adminCategoryId;
-        if (adminSubCategoryId) newQuiz.subCategoryId = adminSubCategoryId;
-        if (adminQuizTitle) newQuiz.title = adminQuizTitle;
-      }
       
       const quizId = newQuiz.id || crypto.randomUUID();
       const localStoredQuiz: StoredQuiz = {
@@ -1290,36 +2090,41 @@ const App: React.FC = () => {
           return true;
         });
         const nextLib = deduplicateLibrary([localStoredQuiz, ...withoutDuplicates]);
-        localStorage.setItem('qf_lib_v4', JSON.stringify(nextLib));
         phoneStorageService.saveItem('qf_lib_v4', nextLib);
         return nextLib;
       });
 
-      // 2. Post ONLY ONCE to /api/quizzes (NOT to /api/upload to avoid double add)
-      try {
-        const res = await fetch('/api/quizzes', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(localStoredQuiz)
-        });
-
-        if (res.ok) {
-          const savedDoc = await res.json();
-          setLibrary(prev => {
-            const nextLib = deduplicateLibrary(prev.map(q => q.id === quizId ? { ...q, ...savedDoc } : q));
-            localStorage.setItem('qf_lib_v4', JSON.stringify(nextLib));
-            phoneStorageService.saveItem('qf_lib_v4', nextLib);
-            return nextLib;
+      // 2. Post ONLY ONCE to /api/quizzes IF ADMIN (and not AI generated)
+      const shouldUploadToMongo = isAdmin && isOnline && !newQuiz.isAiGenerated;
+      
+      if (shouldUploadToMongo) {
+        try {
+          const res = await fetch('/api/quizzes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(localStoredQuiz)
           });
-          setSuccessMessage("✓ Test saved directly to Mobile Storage & MongoDB Cloud!");
-          setTimeout(() => setSuccessMessage(null), 4000);
-          fetchMongoStatus();
-        } else {
-          setSuccessMessage("✓ Test saved securely in Mobile Device Storage!");
+
+          if (res.ok) {
+            const savedDoc = await res.json();
+            setLibrary(prev => {
+              const nextLib = deduplicateLibrary(prev.map(q => q.id === quizId ? { ...q, ...savedDoc } : q));
+              phoneStorageService.saveItem('qf_lib_v4', nextLib);
+              return nextLib;
+            });
+            setSuccessMessage("✓ Test saved directly to Mobile Storage & MongoDB Cloud!");
+            setTimeout(() => setSuccessMessage(null), 4000);
+            fetchMongoStatus();
+          } else {
+            setSuccessMessage("✓ Test saved securely in Mobile Device Storage!");
+            setTimeout(() => setSuccessMessage(null), 4000);
+          }
+        } catch (postErr) {
+          setSuccessMessage("✓ Test saved in Mobile Offline Storage!");
           setTimeout(() => setSuccessMessage(null), 4000);
         }
-      } catch (postErr) {
-        setSuccessMessage("✓ Test saved in Mobile Offline Storage!");
+      } else {
+        setSuccessMessage(`✓ Test "${newQuiz.title}" saved securely in Mobile Offline Storage!`);
         setTimeout(() => setSuccessMessage(null), 4000);
       }
 
@@ -1392,7 +2197,6 @@ const App: React.FC = () => {
         }
         return q;
       });
-      localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
       phoneStorageService.saveItem('qf_lib_v4', updated);
       return updated;
     });
@@ -1425,7 +2229,6 @@ const App: React.FC = () => {
     const count = selectedQuizIds.length;
     const updated = library.filter(q => !selectedQuizIds.includes(q.id));
     setLibrary(updated);
-    localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
     phoneStorageService.saveItem('qf_lib_v4', updated);
 
     for (const id of selectedQuizIds) {
@@ -1451,7 +2254,6 @@ const App: React.FC = () => {
 
     const orderedLib = newLib.map((q, idx) => ({ ...q, order: idx }));
     setLibrary(orderedLib);
-    localStorage.setItem('qf_lib_v4', JSON.stringify(orderedLib));
     phoneStorageService.saveItem('qf_lib_v4', orderedLib);
 
     try {
@@ -1480,7 +2282,6 @@ const App: React.FC = () => {
 
     const orderedLib = newLib.map((q, idx) => ({ ...q, order: idx }));
     setLibrary(orderedLib);
-    localStorage.setItem('qf_lib_v4', JSON.stringify(orderedLib));
     phoneStorageService.saveItem('qf_lib_v4', orderedLib);
 
     try {
@@ -1512,8 +2313,7 @@ const App: React.FC = () => {
         };
         updatedLib = [newStored, ...prev];
       }
-      localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
-      localStorage.setItem('quizzly_library', JSON.stringify(updatedLib));
+      phoneStorageService.saveItem('qf_lib_v4', updatedLib);
       return updatedLib;
     });
 
@@ -1531,17 +2331,34 @@ const App: React.FC = () => {
       ? bookmarks.filter(b => b.question.id !== bq.question.id)
       : [bq, ...bookmarks];
     setBookmarks(updated);
-    localStorage.setItem('qf_bookmarks_v4', JSON.stringify(updated));
+    phoneStorageService.saveItem('qf_bookmarks_v4', updated);
+    if (!exists) {
+      try {
+        GamificationService.recordBookmarkAdded();
+      } catch (e) {}
+    }
   };
 
   const deleteQuiz = async (id: string) => {
+    if (!isAdmin) {
+      setError("Only Admins can delete quizzes!");
+      setTimeout(() => setError(null), 3500);
+      return;
+    }
+    const deletedQuizIds = JSON.parse(localStorage.getItem('qf_deleted_quiz_ids') || '[]');
+    if (!deletedQuizIds.includes(id)) {
+      deletedQuizIds.push(id);
+      localStorage.setItem('qf_deleted_quiz_ids', JSON.stringify(deletedQuizIds));
+    }
+    clearQuizHistory(id);
+
     // update local state and localStorage IMMEDIATELY for instant feedback
     const savedLib = localStorage.getItem('qf_lib_v4');
     if (savedLib) {
       try {
         const lib = JSON.parse(savedLib);
         const updated = lib.filter((q: StoredQuiz) => q.id !== id);
-        localStorage.setItem('qf_lib_v4', JSON.stringify(updated));
+        phoneStorageService.saveItem('qf_lib_v4', updated);
       } catch (e) {}
     }
     setLibrary(prev => {
@@ -1560,6 +2377,88 @@ const App: React.FC = () => {
     }
   };
 
+  const publishQuizToCloud = async (q: StoredQuiz) => {
+    if (!isAdmin) {
+      setError("Only Admins can publish quizzes to the cloud!");
+      setTimeout(() => setError(null), 3500);
+      return;
+    }
+    try {
+      setSuccessMessage("Publishing to MongoDB Cloud...");
+      // Strip local markers for backend storage
+      const { id, isAiGenerated, isLocalOnly, ...payload } = q;
+      const res = await fetch('/api/quizzes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          id: q.id,
+          isAiGenerated: false,
+          isPublic: true
+        })
+      });
+      if (res.ok) {
+        const savedDoc = await res.json();
+        // Update local state and cache
+        setLibrary(prev => {
+          const updated = prev.map(item => item.id === q.id ? { ...item, ...savedDoc, isAiGenerated: false, isPublic: true } : item);
+          phoneStorageService.saveItem('qf_lib_v4', updated);
+          return updated;
+        });
+        setSuccessMessage("✓ Published successfully! This quiz is now available for all users.");
+        setTimeout(() => setSuccessMessage(null), 4000);
+        fetchMongoStatus();
+      } else {
+        throw new Error("Failed to publish");
+      }
+    } catch (e) {
+      console.error(e);
+      setSuccessMessage("✗ Failed to publish quiz to Cloud.");
+      setTimeout(() => setSuccessMessage(null), 3000);
+    }
+  };
+
+  const handleProfileSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profilingName.trim()) return;
+    try {
+      const uniqueNum = Math.floor(100000 + Math.random() * 900000);
+      const devId = `DEV-${uniqueNum}`;
+      localStorage.setItem('qf_device_id', devId);
+      localStorage.setItem('qf_device_user_name', profilingName.trim());
+      
+      const guestUser = {
+        uid: `guest_${devId}`,
+        email: 'guest@quizflash.app',
+        displayName: profilingName.trim(),
+        photoURL: ''
+      };
+      localStorage.setItem('qf_auth_user', JSON.stringify(guestUser));
+      updateUserProfile(profilingName.trim(), '');
+      
+      setShowProfilingModal(false);
+      setSuccessMessage(`✓ Welcome, ${profilingName.trim()}! Device ID ${devId} registered.`);
+      setTimeout(() => setSuccessMessage(null), 3500);
+    } catch (err) {
+      console.warn(err);
+    }
+  };
+
+  const handleAdminLoginSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminLoginError(null);
+    const success = loginAsAdmin(adminEmailInput, adminPasswordInput);
+    if (success) {
+      setShowAdminLoginModal(false);
+      setAdminEmailInput('');
+      setAdminPasswordInput('');
+      setSuccessMessage("✓ Logged in as System Admin successfully!");
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } else {
+      setAdminLoginError("Invalid admin credentials. Please use Rohit@2026 / 821067.");
+    }
+  };
+
   const processJsonQuiz = async (jsonData: any, sourceName: string) => {
     if (jsonData.questions && Array.isArray(jsonData.questions)) {
       const normalizedQuestions = jsonData.questions.map((q: any) => {
@@ -1570,18 +2469,30 @@ const App: React.FC = () => {
         const qEn = q.questionEnglish || q.question_en || q.question_english || q.question || '';
         const optsEn = q.optionsEnglish || q.options_en || q.options_english || q.options || [];
         const expEn = q.explanationEnglish || q.explanation_en || q.explanation_english || q.explanation || '';
+
+        const finalOpts = Array.isArray(q.options) && q.options.length > 0
+          ? q.options
+          : (Array.isArray(optsEn) && optsEn.length > 0 ? optsEn : (Array.isArray(optsHi) ? optsHi : []));
+
+        const correctIdx = normalizeQuestionCorrectIndex({
+          ...q,
+          options: finalOpts,
+          optionsHindi: optsHi,
+          optionsEnglish: optsEn
+        });
         
         return {
           ...q,
           id: q.id || crypto.randomUUID(),
-          question: q.question || qEn,
-          options: Array.isArray(q.options) && q.options.length > 0 ? q.options : optsEn,
-          explanation: q.explanation || expEn,
+          question: q.question || qEn || qHi || '',
+          options: finalOpts,
+          correctAnswerIndex: correctIdx,
+          explanation: q.explanation || expEn || expHi || '',
           questionHindi: qHi,
-          optionsHindi: Array.isArray(optsHi) && optsHi.length === 4 ? optsHi : undefined,
+          optionsHindi: Array.isArray(optsHi) && optsHi.length === finalOpts.length ? optsHi : undefined,
           explanationHindi: expHi,
           questionEnglish: qEn,
-          optionsEnglish: Array.isArray(optsEn) && optsEn.length === 4 ? optsEn : undefined,
+          optionsEnglish: Array.isArray(optsEn) && optsEn.length === finalOpts.length ? optsEn : undefined,
           explanationEnglish: expEn
         };
       });
@@ -1621,10 +2532,21 @@ const App: React.FC = () => {
       const tempQuiz: QuizType = {
         id: parsed.id || crypto.randomUUID(),
         title: parsed.title || "Audited Quiz",
-        questions: parsed.questions.map((q: any) => ({
-          ...q,
-          id: q.id || crypto.randomUUID()
-        })),
+        questions: parsed.questions.map((q: any) => {
+          const finalOpts = Array.isArray(q.options) && q.options.length > 0
+            ? q.options
+            : (Array.isArray(q.optionsEnglish) && q.optionsEnglish.length > 0 ? q.optionsEnglish : (Array.isArray(q.optionsHindi) ? q.optionsHindi : []));
+          const correctIdx = normalizeQuestionCorrectIndex({
+            ...q,
+            options: finalOpts
+          });
+          return {
+            ...q,
+            id: q.id || crypto.randomUUID(),
+            options: finalOpts,
+            correctAnswerIndex: correctIdx
+          };
+        }),
         createdAt: Date.now()
       };
 
@@ -1647,16 +2569,18 @@ const App: React.FC = () => {
         const text = await file.text();
         const imported = JSON.parse(text);
         
-        // Log & backup file to MongoDB (without creating duplicate quiz)
-        fetch('/api/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: file.name,
-            fileType: 'application/json',
-            rawContent: text
-          })
-        }).catch(() => {});
+        // Log & backup file to MongoDB (only if admin)
+        if (isAdmin) {
+          fetch('/api/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fileName: file.name,
+              fileType: 'application/json',
+              rawContent: text
+            })
+          }).catch(() => {});
+        }
 
         if (!processJsonQuiz(imported, file.name.replace('.json', ''))) {
           throw new Error("Invalid Quiz JSON format. Missing 'questions' array.");
@@ -1666,16 +2590,18 @@ const App: React.FC = () => {
         const text = await extractTextFromPDF(file);
         if (!text || text.length < 50) throw new Error("File content too short to analyze.");
 
-        // Log & backup PDF file extraction to MongoDB
-        fetch('/api/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: file.name,
-            fileType: 'application/pdf',
-            rawContent: text.slice(0, 50000)
-          })
-        }).catch(() => {});
+        // Log & backup PDF file extraction to MongoDB (only if admin)
+        if (isAdmin) {
+          fetch('/api/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fileName: file.name,
+              fileType: 'application/pdf',
+              rawContent: text.slice(0, 50000)
+            })
+          }).catch(() => {});
+        }
 
         processExtractedText(text);
       }
@@ -1734,7 +2660,7 @@ const App: React.FC = () => {
       setAppState('GENERATING_QUIZ');
       const generatedQuiz = await generateQuizFromText(tempText, pdfQuestionCount, aiLanguage, quizDifficulty);
       if (generationCancelledRef.current) return;
-      saveToLibrary(generatedQuiz);
+      saveToLibrary(generatedQuiz, true);
       setTempText('');
       setAppState('IDLE');
       handleInitiateQuiz(generatedQuiz);
@@ -1746,29 +2672,68 @@ const App: React.FC = () => {
   };
 
   const handleAiQuizGenerate = async () => {
-    if (!aiPrompt.trim()) return;
+    if (!aiPrompt.trim() && !aiImageBase64) return;
     try {
       setError(null);
       generationCancelledRef.current = false;
       setAppState('GENERATING_QUIZ');
       const isPromptHindi = /[\u0900-\u097F]/.test(aiPrompt) || /in hindi|हिंदी में|हिन्दी में/i.test(aiPrompt);
       const effectiveLanguage = (isPromptHindi && aiLanguage === 'English') ? 'Bilingual (Hindi + English)' : aiLanguage;
-      const generatedQuiz = await generateQuizFromPrompt(aiPrompt, aiQuestionCount || 10, effectiveLanguage, quizDifficulty); 
+      // Fast start: generate 3 questions immediately, then continuously stream backup questions in background
+      const targetCount = 3;
+      
+      let generatedQuiz: QuizType;
+      const promptHistory = getPromptQuestionHistory(aiPrompt);
+
+      if (aiImageBase64) {
+         generatedQuiz = await generateQuizFromImage(aiImageBase64, aiImageMimeType, aiPrompt, targetCount, effectiveLanguage, quizDifficulty);
+      } else {
+         generatedQuiz = await generateQuizFromPrompt(aiPrompt, targetCount, effectiveLanguage, quizDifficulty, promptHistory); 
+      }
+      
       if (generationCancelledRef.current) return;
-      // Ensure all questions have unique UUIDs
-      const seenIds = new Set<string>();
+      
+      // Strict deduplication by normalized question text
+      const seenTextKeys = new Set<string>();
+      const uniqueQuestions: Question[] = [];
+      for (const q of (generatedQuiz.questions || [])) {
+        const k = normalizeQuestionKey(q.question);
+        if (!k || seenTextKeys.has(k)) continue;
+        seenTextKeys.add(k);
+        uniqueQuestions.push({ ...q, id: crypto.randomUUID() });
+      }
+
+      // If deduplication resulted in fewer questions than targetCount, fetch additional unique questions
+      if (uniqueQuestions.length < targetCount && !generationCancelledRef.current) {
+        try {
+          const needed = targetCount - uniqueQuestions.length;
+          const currentHist = [...promptHistory, ...uniqueQuestions.flatMap(q => [q.question, q.questionHindi, q.questionEnglish].filter(Boolean) as string[])];
+          const extra = await generateBatchQuestions(aiPrompt, currentHist, needed, effectiveLanguage, quizDifficulty);
+          for (const eq of extra) {
+            const ek = normalizeQuestionKey(eq.question);
+            if (!ek || seenTextKeys.has(ek)) continue;
+            seenTextKeys.add(ek);
+            uniqueQuestions.push({ ...eq, id: crypto.randomUUID() });
+            if (uniqueQuestions.length >= targetCount) break;
+          }
+        } catch (_) {}
+      }
+
+      const parsedPrompt = parsePromptInstructions(aiPrompt);
       const sanitizedQuiz: QuizType = {
         ...generatedQuiz,
-        questions: generatedQuiz.questions.map(q => {
-          let id = q.id;
-          if (!id || seenIds.has(id)) {
-            id = crypto.randomUUID();
-          }
-          seenIds.add(id);
-          return { ...q, id };
-        })
+        title: parsedPrompt.cleanTopic || generatedQuiz.title || `Quiz on ${aiPrompt}`,
+        isInfinite: true,
+        originalPrompt: aiPrompt,
+        questions: uniqueQuestions
       };
-      saveToLibrary(sanitizedQuiz);
+
+      // Record in per-quiz history (last 200 questions of THIS quiz, completely isolated)
+      appendQuizHistory(sanitizedQuiz.id, uniqueQuestions);
+      // Append to the global prompt history to avoid repeating questions in the next new quiz on this topic
+      appendPromptQuestionHistory(aiPrompt, uniqueQuestions.map(q => q.question));
+
+      saveToLibrary(sanitizedQuiz, true);
       setAppState('IDLE');
       handleInitiateQuiz(sanitizedQuiz);
     } catch (err: any) {
@@ -1778,28 +2743,93 @@ const App: React.FC = () => {
     }
   };
 
+  const handleGenerateWeaknessQuiz = async (incorrectQs: Question[]) => {
+    if (incorrectQs.length === 0) return;
+    try {
+      setError(null);
+      generationCancelledRef.current = false;
+      setAppState('GENERATING_QUIZ');
+      const weakTopics = incorrectQs.slice(0, 5).map(q => q.question).join(" | ");
+      const prompt = `Remedial practice focusing on concepts similar to these questions: ${weakTopics}`;
+      
+      const targetCount = Math.max(5, incorrectQs.length);
+      const generatedQuiz = await generateQuizFromPrompt(prompt, targetCount, aiLanguage, quizDifficulty, []);
+      if (generationCancelledRef.current) return;
+      
+      const retryQuiz: QuizType = {
+        ...generatedQuiz,
+        id: 'remedial-' + Date.now(),
+        title: `Remedial: ${quiz?.title || 'Weak Spots'}`,
+      };
+      
+      saveToLibrary(retryQuiz, true);
+      setAppState('IDLE');
+      handleInitiateQuiz(retryQuiz);
+    } catch (err: any) {
+      if (generationCancelledRef.current) return;
+      setError(err.message || "Failed to generate remedial quiz.");
+      setAppState('IDLE');
+    }
+  };
+
   const handleFetchNextQuestion = async () => {
     if (!quiz || !quiz.isInfinite || !quiz.originalPrompt) return;
     try {
-      const history = quiz.questions.map(q => q.question);
-      const diff = quiz.difficulty || quizDifficulty || 'medium';
-      const newQuestions = await generateBatchQuestions(quiz.originalPrompt, history, 6, quiz.language || 'English', diff);
+      // Isolate history strictly to THIS quiz (up to last 200 questions)
+      const currentQuizHist = getQuizHistory(quiz.id);
+      const globalPromptHist = getPromptQuestionHistory(quiz.originalPrompt);
+      const existingInQuiz = quiz.questions.flatMap(q => [q.question, q.questionHindi, q.questionEnglish].filter(Boolean) as string[]);
+      const combinedHistory = Array.from(new Set([...currentQuizHist, ...globalPromptHist, ...existingInQuiz])).slice(-300);
+      
+      // Adaptive Difficulty: Monitor recent performance
+      let diff = quiz.difficulty || quizDifficulty || 'medium';
+      if (quizSessionService) {
+        const session = quizSessionService.getActiveSession();
+        if (session && session.userAnswers && session.userAnswers.length >= 3) {
+           const recent = session.userAnswers.slice(-3);
+           const correctCount = recent.filter(a => {
+              const q = quiz.questions.find(q => q.id === a.questionId);
+              return q && a.selectedOptionIndex === q.correctAnswerIndex;
+           }).length;
+           if (correctCount === 3) diff = 'hard';
+           else if (correctCount === 0) diff = 'easy';
+        }
+      }
+
+      const newQuestions = await generateBatchQuestions(quiz.originalPrompt, combinedHistory, 6, quiz.language || 'English', diff);
       if (newQuestions && newQuestions.length > 0) {
         setQuiz(prev => {
           if (!prev) return null;
-          const existingIds = new Set(prev.questions.map(q => q.id));
-          const uniqueNewQuestions = newQuestions.map(q => {
-            let id = q.id;
-            if (!id || existingIds.has(id)) {
-              id = crypto.randomUUID();
-            }
-            existingIds.add(id);
-            return { ...q, id };
-          });
+          const existingTextSet = new Set(
+            prev.questions.flatMap(q => [
+              normalizeQuestionKey(q.question),
+              normalizeQuestionKey(q.questionHindi),
+              normalizeQuestionKey(q.questionEnglish)
+            ]).filter(Boolean)
+          );
           
+          const trulyUnique: Question[] = [];
+          for (const q of newQuestions) {
+            const k = normalizeQuestionKey(q.question);
+            if (!k || existingTextSet.has(k)) continue;
+            existingTextSet.add(k);
+            trulyUnique.push({ ...q, id: crypto.randomUUID() });
+          }
+
+          if (trulyUnique.length === 0) {
+            return prev;
+          }
+
+          // Append strictly to this quiz's history (last 200 max)
+          appendQuizHistory(prev.id, trulyUnique);
+          // Append to global prompt history for deduplication across sessions
+          if (prev.originalPrompt) {
+            appendPromptQuestionHistory(prev.originalPrompt, trulyUnique.map(q => q.question));
+          }
+
           const updatedQuiz = {
             ...prev,
-            questions: [...prev.questions, ...uniqueNewQuestions]
+            questions: [...prev.questions, ...trulyUnique]
           };
 
           // Automatically save newly generated questions to library & local storage
@@ -1815,8 +2845,7 @@ const App: React.FC = () => {
               };
               updatedLib = [newStored, ...prevLib];
             }
-            localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
-            localStorage.setItem('quizzly_library', JSON.stringify(updatedLib));
+            phoneStorageService.saveItem('qf_lib_v4', updatedLib);
             return updatedLib;
           });
 
@@ -1972,6 +3001,30 @@ const App: React.FC = () => {
       setPausedSession(quizSessionService.getActiveSession());
     }
     await syncPointsToDatabase(ans);
+
+    // Gamification & Badges trigger
+    try {
+      const correctCount = ans.filter(a => a.isCorrect).length;
+      const totalCount = ans.length;
+      const totalTimeSpent = ans.reduce((acc, curr) => acc + (curr.timeSpent || 0), 0);
+      const isPerfect = totalCount > 0 && correctCount === totalCount;
+      const accuracy = totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
+      const isBilingual = Boolean(quiz && (quiz.title?.toLowerCase().includes('hindi') || quiz.title?.toLowerCase().includes('bilingual') || quiz.questions?.some(q => /[\u0900-\u097F]/.test(q.question))));
+      const { newlyUnlocked } = GamificationService.recordQuizFinished({
+        totalQuestions: totalCount,
+        correctCount,
+        accuracy,
+        durationSeconds: totalTimeSpent,
+        isBilingual
+      });
+
+      if (newlyUnlocked && newlyUnlocked.length > 0) {
+        setSuccessMessage(`🏆 Achievement Unlocked: ${newlyUnlocked.map(b => b.title).join(', ')}! +${newlyUnlocked.length * 100} XP`);
+        setTimeout(() => setSuccessMessage(null), 5000);
+      }
+    } catch (gamifyErr) {
+      console.warn("Gamification tracking error:", gamifyErr);
+    }
   };
 
   const handleAbortQuiz = async (ans?: UserAnswer[]) => {
@@ -1993,6 +3046,8 @@ const App: React.FC = () => {
     setError(null);
     setScanInfo(null);
     setAiPrompt('');
+    setAiImageBase64('');
+    setAiImageMimeType('');
     setTempText('');
     setPastedText('');
     setSelectedCategoryFilter('ALL');
@@ -2000,19 +3055,24 @@ const App: React.FC = () => {
   };
 
   const jsonTemplate = `{
-  "title": "My Custom Quiz",
+  "title": "My Bilingual Quiz / मेरी द्विभाषी क्विज",
   "questions": [
     {
       "question": "What is the capital of Japan?",
       "options": ["Osaka", "Kyoto", "Tokyo", "Nara"],
       "correctAnswerIndex": 2,
-      "explanation": "Tokyo is the political and economic center of Japan."
+      "explanation": "Tokyo is the political and economic center of Japan.",
+      
+      "// Optional Bilingual Support (वैकल्पिक द्विभाषी हिंदी फ़ील्ड्स)": "Add these properties for Hindi translation",
+      "questionHindi": "जापान की राजधानी क्या है?",
+      "optionsHindi": ["ओसाका", "क्योटो", "टोक्यो", "नारा"],
+      "explanationHindi": "टोक्यो जापान का राजनीतिक और आर्थिक केंद्र है।"
     }
   ]
 }`;
 
   return (
-    <div className={`min-h-screen flex flex-col transition-colors duration-300 ${isDarkMode ? 'bg-slate-950 text-slate-100' : 'bg-[#fcfdfe] text-slate-900'} antialiased overflow-x-hidden ${appState !== 'QUIZ_IN_PROGRESS' ? 'pt-14 sm:pt-16 lg:pl-64 xl:pl-72' : ''}`}>
+    <div className={`min-h-screen flex flex-col transition-colors duration-300 ${isDarkMode ? 'bg-[#090a0f] text-zinc-100' : 'bg-slate-50 text-slate-900'} antialiased overflow-x-hidden ${appState !== 'QUIZ_IN_PROGRESS' ? 'pt-14 lg:pl-64 xl:pl-72' : ''}`}>
       {appState !== 'QUIZ_IN_PROGRESS' && (
         <DesktopSidebar
           tab={tab}
@@ -2027,79 +3087,139 @@ const App: React.FC = () => {
           isDarkMode={isDarkMode}
           onToggleTheme={() => { const next = !isDarkMode; setIsDarkMode(next); saveUserSettingsToMongo({ isDarkMode: next }); }}
           onToggleFullscreen={toggleFullscreen}
-          onOpenMongoModal={() => setShowMongoModal(true)}
+          onOpenMongoModal={() => { if (isAdmin) setShowMongoModal(true); }}
           onOpenPhoneStorageModal={() => setShowPhoneStorageModal(true)}
           onOpenJsonGuide={() => setShowJsonInfo(true)}
           onOpenCreateFolder={() => { setNewFolderParentId(''); setShowCreateFolderModal(true); }}
           onOpenPasteJson={() => setShowPasteArea(true)}
           onInstallApp={handleInstallApp}
           onLogout={logout}
-          onLogin={loginAsGuest}
+          onLogin={() => setShowAuthModal(true)}
           isOnline={isOnline}
+          onOpenAdminLogin={() => setShowAuthModal(true)}
+          onAdminLogout={logout}
+          onOpenPresentationStudio={() => openPresentationStudio('ai')}
         />
       )}
       {appState !== 'QUIZ_IN_PROGRESS' && (
-        <header className="fixed top-0 left-0 lg:left-64 xl:left-72 right-0 z-[60] bg-slate-900 border-b-2 border-black px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 text-white shadow-lg backdrop-blur-md">
-          <div className="flex items-center gap-2 sm:gap-3 cursor-pointer shrink-0">
-              <button onClick={() => setShowTopMenu(!showTopMenu)} className="lg:hidden p-2 rounded-xl bg-slate-800 text-slate-200 hover:bg-slate-700 transition-all border border-slate-700" title="Menu">
+        <header className={`fixed top-0 left-0 lg:left-64 xl:left-72 right-0 z-[60] h-14 border-b px-4 sm:px-6 flex items-center justify-between gap-2 backdrop-blur-md transition-colors ${
+          isDarkMode
+            ? 'bg-slate-950/95 border-slate-800 text-slate-100'
+            : 'bg-white/95 border-slate-200 text-slate-900'
+        }`}>
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowTopMenu(!showTopMenu)}
+                className={`lg:hidden p-2 rounded-xl transition-colors border ${
+                  isDarkMode ? 'bg-slate-800 text-slate-200 hover:bg-slate-700 border-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border-slate-200'
+                }`}
+                title="Menu"
+              >
                 <Menu size={18} />
               </button>
-              <div className="lg:hidden flex items-center gap-2" onClick={restart}>
-                <img src="/icon.jpg" alt="Quiz Flash Logo" className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow-sm object-cover border border-slate-700" referrerPolicy="no-referrer" />
-                <h1 className="text-sm sm:text-base font-black uppercase tracking-tighter whitespace-nowrap text-white">Quiz <span className="text-blue-400">Flash</span></h1>
+              <div className="lg:hidden flex items-center gap-2 cursor-pointer" onClick={restart}>
+                <img src="/icon.jpg" alt="Quiz Flash Logo" className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow-xs object-cover border border-slate-200 dark:border-slate-700" referrerPolicy="no-referrer" />
+                <h1 className="text-sm sm:text-base font-black uppercase tracking-tighter whitespace-nowrap">Quiz <span className="text-blue-600 dark:text-blue-400">Flash</span></h1>
               </div>
               {/* Desktop Breadcrumb Header */}
-              <div className="hidden lg:flex items-center gap-2 text-xs">
-                <span className="font-bold text-slate-400">Quiz Flash</span>
-                <span className="text-slate-600">/</span>
-                <span className="font-black text-white uppercase tracking-wider">
-                  {tab === 'HOME' ? 'Home Hub' : tab === 'AI_PROMPT' ? 'AI Quiz Forge Studio' : tab === 'LIBRARY' ? 'Library & Tests' : tab === 'SAVED' ? 'Saved Questions Vault' : tab === 'LEADERBOARD' ? 'Rank & Leaderboard' : tab === 'SETTINGS' ? 'Settings' : 'Admin Panel'}
+              <div className="hidden lg:flex items-center gap-2 text-sm">
+                <span className="font-semibold text-slate-500 dark:text-slate-400">Quiz Flash</span>
+                <span className="text-slate-300 dark:text-slate-700">/</span>
+                <span className="font-bold tracking-tight text-slate-900 dark:text-white">
+                  {tab === 'HOME' ? 'Home Hub' : tab === 'AI_PROMPT' ? 'AI Quiz Forge Studio' : tab === 'LIBRARY' ? 'Library & Tests' : tab === 'SAVED' ? 'Saved Questions Vault' : tab === 'LEADERBOARD' ? 'Rank & Leaderboard' : tab === 'ACHIEVEMENTS' ? 'Achievements & Badges' : tab === 'SETTINGS' ? 'Settings' : 'Admin Panel'}
                 </span>
               </div>
           </div>
           
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-             {/* Offline Mode Pill */}
+             {/* Offline Mode Badge */}
              {!isOnline && (
-               <div className="flex items-center gap-1.5 px-2 py-1 rounded-xl text-[9px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse" title="Offline Mode: App is running from phone cache memory">
-                 <WifiOff size={11} className="text-amber-400" />
+               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30" title="Offline Mode: Running from local cache">
+                 <WifiOff size={13} />
                  <span className="hidden xs:inline">Offline</span>
                </div>
              )}
 
-             {/* MongoDB Status Pill */}
-             <button
-               onClick={() => setShowMongoModal(true)}
-               className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[9px] font-black uppercase tracking-wider border transition-all ${
-                 mongoDbStatus?.connected 
-                   ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60 hover:bg-emerald-900/70' 
-                   : 'bg-amber-950/60 text-amber-300 border-amber-700/60 hover:bg-amber-900/70'
-               }`}
-               title="Click to view Database Sync status"
-             >
-               <Database size={11} className={mongoDbStatus?.connected ? 'text-emerald-400' : 'text-amber-400'} />
-               <span>{mongoDbStatus?.connected ? 'MongoDB Live' : 'Local DB Mode'}</span>
-             </button>
+             {/* MongoDB Status Pill - Admin Only */}
+             {isAdmin && (
+               <button
+                 type="button"
+                 onClick={() => setShowMongoModal(true)}
+                 className={`hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                   mongoDbStatus?.connected 
+                     ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20' 
+                     : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/20'
+                 }`}
+                 title="Admin Console: Cloud Database Sync Status"
+               >
+                 <Database size={13} className={mongoDbStatus?.connected ? 'text-emerald-500' : 'text-amber-500'} />
+                 <span>{mongoDbStatus?.connected ? 'MongoDB Live' : 'Local DB Mode'}</span>
+               </button>
+             )}
 
              {authLoading ? (
-               <div className="h-4 w-4 rounded-full border-2 border-blue-400 border-t-transparent animate-spin mr-1"></div>
+               <div className="h-4 w-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin mr-1"></div>
              ) : user ? (
-               <div className="flex items-center gap-1">
-                 <div className="hidden sm:block px-2.5 py-1 rounded-xl bg-blue-900/60 text-blue-300 font-black text-[9.5px] uppercase tracking-wider border border-blue-700">
-                   {user.displayName || 'Learner'}
+               <div className="flex items-center gap-1.5">
+                 <div className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${
+                   isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-800'
+                 }`}>
+                   <span>{user.displayName || 'Learner'}</span>
+                   {(isAdmin && isRohit) && (
+                     <span className="inline-flex items-center gap-1 bg-blue-600 text-white px-1.5 py-0.5 rounded text-[10px] font-bold">
+                       <Zap size={10} className="text-amber-300" /> Admin
+                     </span>
+                   )}
                  </div>
-                 <button onClick={logout} className="px-2 py-0.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white font-bold text-[8px] uppercase">Logout</button>
+                 <button
+                   type="button"
+                   onClick={logout}
+                   className={`px-2.5 py-1.5 rounded-lg font-semibold text-xs border transition-colors cursor-pointer ${
+                     isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800' : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                   }`}
+                 >
+                   Logout
+                 </button>
                </div>
              ) : (
-               <div className="flex items-center gap-1">
-                 <button onClick={loginAsGuest} className="px-2.5 py-1 rounded-xl bg-blue-600 text-white font-black text-[9.5px] uppercase tracking-wider hover:bg-blue-500 transition-all shrink-0 border border-blue-500">Start Learning</button>
-               </div>
+               <button
+                 type="button"
+                 onClick={() => setShowAuthModal(true)}
+                 className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition-colors shrink-0 shadow-xs cursor-pointer whitespace-nowrap"
+               >
+                 Sign In
+               </button>
              )}
-             <button onClick={toggleFullscreen} className="p-1.5 sm:p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white transition-all border border-slate-700" title="Full Screen">
+             <button
+               type="button"
+               onClick={() => { const next = !isDarkMode; setIsDarkMode(next); saveUserSettingsToMongo({ isDarkMode: next }); }}
+               className={`hidden lg:flex p-2 rounded-lg border transition-colors cursor-pointer ${
+                 isDarkMode ? 'bg-slate-900 text-amber-400 hover:bg-slate-800 border-slate-800' : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border-slate-200'
+               }`}
+               title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+             >
+               {isDarkMode ? <Sun size={16} /> : <Moon size={16} />}
+             </button>
+             <button
+               type="button"
+               onClick={toggleFullscreen}
+               className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                 isDarkMode ? 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800 border-slate-800' : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border-slate-200'
+               }`}
+               title="Fullscreen (F11)"
+             >
                <Maximize2 size={16} />
              </button>
-             <button onClick={() => { const next = !isDarkMode; setIsDarkMode(next); saveUserSettingsToMongo({ isDarkMode: next }); }} className="p-1.5 sm:p-2 rounded-lg bg-slate-800 text-yellow-400 hover:bg-slate-700 transition-all border border-slate-700" title="Theme Toggle">
-               {isDarkMode ? <Sun size={16} /> : <Moon size={16} />}
+             <button
+               type="button"
+               onClick={() => setShowNotificationModal(true)}
+               className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                 isDarkMode ? 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800 border-slate-800' : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border-slate-200'
+               }`}
+               title="Notifications"
+             >
+               <BellIcon size={16} />
              </button>
           </div>
         </header>
@@ -2117,7 +3237,7 @@ const App: React.FC = () => {
 
       {/* 3-Line Dropdown Menu Modal - Half Screen Slide-in */}
       {showTopMenu && (
-        <div className="fixed inset-0 z-[300] flex animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[1000] flex animate-in fade-in duration-300">
           {/* Backdrop */}
           <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm" onClick={() => setShowTopMenu(false)}></div>
           
@@ -2133,11 +3253,18 @@ const App: React.FC = () => {
               </div>
 
               <div className="space-y-1">
+                <button onClick={() => { const next = !isDarkMode; setIsDarkMode(next); saveUserSettingsToMongo({ isDarkMode: next }); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${isDarkMode ? 'text-yellow-400' : 'text-slate-600'} hover:bg-slate-100 dark:hover:bg-slate-800`}>
+                  {isDarkMode ? <Sun size={15} /> : <Moon size={15} />} Theme Toggle
+                </button>
+                
                 <button onClick={() => { navigateTo('HOME'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'HOME' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
                   <Home size={15} /> Hub
                 </button>
                 <button onClick={() => { navigateTo('AI_PROMPT'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'AI_PROMPT' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
                   <Sparkles size={15} /> Forge
+                </button>
+                <button onClick={() => { openPresentationStudio('ai'); setShowTopMenu(false); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all text-amber-600 dark:text-amber-400 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/40">
+                  <Presentation size={15} /> AI PPT &amp; PDF Studio
                 </button>
                 <button onClick={() => { navigateTo('LIBRARY'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'LIBRARY' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
                   <LayoutGrid size={15} /> Library
@@ -2148,9 +3275,14 @@ const App: React.FC = () => {
                 <button onClick={() => { navigateTo('LEADERBOARD'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'LEADERBOARD' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
                   <Trophy size={15} /> Rank
                 </button>
-                <button onClick={() => { setShowMongoModal(true); setShowTopMenu(false); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 transition-all">
-                  <Database size={15} className="text-emerald-500" /> MongoDB Sync
+                <button onClick={() => { navigateTo('ACHIEVEMENTS'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'ACHIEVEMENTS' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <Award size={15} className="text-amber-500" /> Badges
                 </button>
+                {isAdmin && (
+                  <button onClick={() => { setShowMongoModal(true); setShowTopMenu(false); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 transition-all">
+                    <Database size={15} className="text-emerald-500" /> MongoDB Sync
+                  </button>
+                )}
                 <button onClick={() => { setShowPhoneStorageModal(true); setShowTopMenu(false); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all">
                   <Smartphone size={15} className="text-blue-500" /> Phone Storage
                 </button>
@@ -2160,9 +3292,28 @@ const App: React.FC = () => {
                 <button onClick={() => { navigateTo('SETTINGS'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'SETTINGS' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
                   <Settings size={15} /> Settings
                 </button>
-                <button onClick={() => { navigateTo('ADMIN'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'ADMIN' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                  <Shield size={15} /> Admin Panel
+                {isAdmin && (
+                  <button onClick={() => { navigateTo('ADMIN'); setShowTopMenu(false); }} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[11px] uppercase tracking-wider transition-all ${tab === 'ADMIN' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                    <Shield size={15} /> Admin Panel
+                  </button>
+                )}
+                
+                {/* Mobile Admin Portal Login / Logout */}
+                <button
+                  onClick={() => {
+                    setShowTopMenu(false);
+                    if (isAdmin) {
+                      logout();
+                    } else {
+                      setShowAdminLoginModal(true);
+                    }
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-extrabold text-[10.5px] uppercase tracking-wider text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/20 hover:bg-rose-100 transition-all border border-dashed border-rose-200 dark:border-rose-900/30 cursor-pointer"
+                >
+                  <Shield size={15} className="text-rose-500 shrink-0" />
+                  <span>{isAdmin ? "Admin Logout" : "Admin Sign-In"}</span>
                 </button>
+
                 <div className="h-px bg-slate-100 dark:bg-slate-800 my-1.5"></div>
                 <button 
                   onClick={() => { handleInstallApp(); setShowTopMenu(false); }} 
@@ -2191,7 +3342,7 @@ const App: React.FC = () => {
       )}
 
       {error && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[200] w-full max-w-sm px-4">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[1000] w-full max-w-sm px-4">
            <div className="bg-red-600 text-white p-5 rounded-3xl shadow-2xl flex items-center gap-4 animate-in slide-in-from-top-4">
               <AlertCircle size={22} className="shrink-0" />
               <p className="text-xs font-bold flex-1 leading-relaxed">{error}</p>
@@ -2201,7 +3352,7 @@ const App: React.FC = () => {
       )}
 
       {successMessage && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[200] w-full max-w-sm px-4">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[1000] w-full max-w-sm px-4">
            <div className="bg-emerald-600 text-white p-5 rounded-3xl shadow-2xl flex items-center gap-4 animate-in slide-in-from-top-4">
               <CheckCircle2 size={22} className="shrink-0" />
               <p className="text-xs font-bold flex-1 leading-relaxed">{successMessage}</p>
@@ -2210,10 +3361,10 @@ const App: React.FC = () => {
         </div>
       )}
 
-      <main className={`flex-1 ${appState === 'QUIZ_IN_PROGRESS' ? 'w-full max-w-none p-0 m-0' : `container mx-auto px-4 ${tab === 'LIBRARY' ? 'max-w-7xl 2xl:max-w-[1600px]' : 'max-w-4xl'} pb-28 pt-6`}`}>
+      <main className={`flex-1 ${appState === 'QUIZ_IN_PROGRESS' ? 'w-full max-w-none p-0 m-0' : 'w-full max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-24 lg:pb-10'}`}>
          {/* Logout Confirmation Modal */}
        {showLogoutConfirm && (
-         <div className="fixed inset-0 z-[350] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
+         <div className="fixed inset-0 z-[1000] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
             <div className="bg-white dark:bg-slate-900 w-full max-w-xs p-6 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 text-center animate-in zoom-in-95 duration-300">
                <div className="w-12 h-12 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center mx-auto mb-4">
                   <Shield size={24} />
@@ -2244,7 +3395,7 @@ const App: React.FC = () => {
 
        {/* Quiz Delete Confirmation Modal */}
        {quizToDelete && (
-         <div className="fixed inset-0 z-[350] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
+         <div className="fixed inset-0 z-[1000] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
             <div className="bg-white dark:bg-slate-900 w-full max-w-xs p-6 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 text-center animate-in zoom-in-95 duration-300">
                <div className="w-12 h-12 bg-red-50 text-red-600 rounded-2xl flex items-center justify-center mx-auto mb-4">
                   <Trash2 size={24} />
@@ -2272,7 +3423,7 @@ const App: React.FC = () => {
 
        {/* Download / Install App Modal */}
        {showDownloadAppModal && (
-         <div className="fixed inset-0 z-[350] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
+         <div className="fixed inset-0 z-[1000] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
             <div className="bg-white dark:bg-slate-900 w-full max-w-md p-6 sm:p-7 rounded-[2.5rem] shadow-2xl border border-slate-100 dark:border-slate-800 animate-in zoom-in-95 duration-300 text-left">
                <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-5">
                   <div className="flex items-center gap-3">
@@ -2350,29 +3501,73 @@ const App: React.FC = () => {
          </div>
        )}
 
-       {appState === 'IDLE' && (
+             {adminQuestionToEdit && (
+        <QuestionEditorModal
+          isOpen={!!adminQuestionToEdit}
+          onClose={() => setAdminQuestionToEdit(null)}
+          question={adminQuestionToEdit.question}
+          questionIndex={adminQuestionToEdit.index}
+          quizId={adminQuestionToEdit.quizId}
+          quizTitle={adminQuestionToEdit.quizTitle}
+          onSave={(updatedQ) => {
+            handleUpdateQuizQuestion(adminQuestionToEdit.quizId, adminQuestionToEdit.index, updatedQ);
+          }}
+          isDarkMode={isDarkMode}
+        />
+      )}
+
+      {appState === 'IDLE' && (
           <div className="animate-in fade-in duration-500">
             {tab === 'HOME' && (
-              <div className={`relative min-h-screen -mx-4 lg:mx-0 -mt-16 pt-20 px-4 sm:px-6 lg:px-8 pb-24 overflow-hidden ${isDarkMode ? 'bg-[#070913]' : 'bg-[#f4f7fa]'}`}>
-                {/* Colorful Glowing Ambient Mesh Background */}
-                <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
-                   <div className="absolute -top-10 -left-10 w-96 h-96 bg-gradient-to-br from-indigo-600/30 via-violet-600/25 to-purple-600/10 rounded-full blur-[120px] animate-pulse"></div>
-                   <div className="absolute top-1/3 -right-12 w-[30rem] h-[30rem] bg-gradient-to-bl from-cyan-500/25 via-blue-600/20 to-teal-600/10 rounded-full blur-[130px]"></div>
-                   <div className="absolute top-2/3 -left-16 w-96 h-96 bg-gradient-to-tr from-rose-600/20 via-fuchsia-600/15 to-pink-600/10 rounded-full blur-[140px]"></div>
-                   <div className="absolute bottom-10 right-10 w-88 h-88 bg-gradient-to-tl from-emerald-500/20 via-teal-500/15 to-cyan-600/10 rounded-full blur-[120px]"></div>
-                   <div className={`absolute inset-0 bg-[radial-gradient(#818cf8_1px,transparent_1px)] [background-size:28px_28px] ${isDarkMode ? 'opacity-10' : 'opacity-4'}`}></div>
-                </div>
+              <div className="relative space-y-6">
+                <div className="space-y-5 lg:space-y-6">
+                  {/* Windows Desktop Welcome Bar */}
+                  <div className={`rounded-2xl p-5 sm:p-6 border shadow-xs transition-colors ${
+                    isDarkMode
+                      ? 'bg-slate-900 border-slate-800 text-white'
+                      : 'bg-white border-slate-200 text-slate-900'
+                  }`}>
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+                          Welcome back, {user?.displayName || 'Learner'}
+                        </h2>
+                        <p className={`text-xs sm:text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                          Generate bilingual quizzes, study offline tests, or create YouTube-ready lecture slides.
+                        </p>
+                      </div>
 
-                <div className="relative z-10 space-y-5 lg:space-y-6 max-w-3xl lg:max-w-7xl mx-auto pt-2">
-                  {/* Modern Elevated Hero Banner with Dual Storage Status */}
-                  <div className={`relative overflow-hidden rounded-[2.25rem] p-6 sm:p-8 lg:p-10 shadow-2xl border animate-in fade-in zoom-in duration-500 text-center ${isDarkMode ? 'bg-gradient-to-r from-slate-900/95 via-indigo-950/95 to-violet-950/95 shadow-[0_0_40px_rgba(99,102,241,0.3)] border-indigo-500/35 text-white' : 'bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 shadow-xl border-indigo-300 text-white'}`}>
-                    <div className="absolute -top-16 -right-16 w-56 h-56 bg-gradient-to-br from-fuchsia-500/30 to-pink-500/20 rounded-full blur-3xl pointer-events-none" />
-                    <div className="absolute -bottom-16 -left-16 w-56 h-56 bg-gradient-to-tr from-cyan-500/30 to-blue-500/20 rounded-full blur-3xl pointer-events-none" />
-                    
-                    <div className="relative z-10 flex flex-col items-center justify-center py-2">
-                      <h2 className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight bg-gradient-to-r from-white via-indigo-200 to-cyan-300 bg-clip-text text-transparent drop-shadow-lg animate-in fade-in zoom-in-95 duration-700">
-                        {user?.displayName || 'Learner'}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-3 shrink-0">
+                        <div className={`flex items-center gap-4 px-4 py-2 rounded-xl border text-xs ${
+                          isDarkMode ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'
+                        }`}>
+                          <div>
+                            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Tests</div>
+                            <div className="text-base font-extrabold tabular-nums">{library.length}</div>
+                          </div>
+                          <div className="w-px h-7 bg-slate-200 dark:bg-slate-800" />
+                          <div>
+                            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Questions</div>
+                            <div className="text-base font-extrabold tabular-nums">
+                              {library.reduce((sum, q) => sum + (q.questions?.length || 0), 0)}
+                            </div>
+                          </div>
+                          <div className="w-px h-7 bg-slate-200 dark:bg-slate-800" />
+                          <div>
+                            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Saved</div>
+                            <div className="text-base font-extrabold tabular-nums">{bookmarks.length}</div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('AI_PROMPT')}
+                          className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Sparkles size={14} className="text-amber-300" />
+                          <span>New AI Quiz</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -2382,7 +3577,7 @@ const App: React.FC = () => {
                     {/* Action 1: AI Forge */}
                     <button
                       onClick={() => navigateTo('AI_PROMPT')}
-                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-indigo-950/60 hover:bg-indigo-900/80 border-indigo-500/30 text-white' : 'bg-white hover:bg-indigo-50/80 border-indigo-200 text-slate-900 shadow-sm'}`}
+                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-zinc-900/90 hover:bg-zinc-800/90 border-zinc-800 text-white' : 'bg-white hover:bg-indigo-50/80 border-indigo-200 text-slate-900 shadow-sm'}`}
                     >
                       <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-110 transition-transform">
                         <Sparkles size={15} />
@@ -2399,7 +3594,7 @@ const App: React.FC = () => {
                         const el = document.getElementById('qf_upload_section');
                         if (el) el.scrollIntoView({ behavior: 'smooth' });
                       }}
-                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-cyan-950/60 hover:bg-cyan-900/80 border-cyan-500/30 text-white' : 'bg-white hover:bg-cyan-50/80 border-cyan-200 text-slate-900 shadow-sm'}`}
+                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-zinc-900/90 hover:bg-zinc-800/90 border-zinc-800 text-white' : 'bg-white hover:bg-cyan-50/80 border-cyan-200 text-slate-900 shadow-sm'}`}
                     >
                       <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-cyan-600 to-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-110 transition-transform">
                         <FileType size={15} />
@@ -2413,7 +3608,7 @@ const App: React.FC = () => {
                     {/* Action 3: JSON Paste */}
                     <button
                       onClick={() => setShowPasteArea(true)}
-                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-emerald-950/60 hover:bg-emerald-900/80 border-emerald-500/30 text-white' : 'bg-white hover:bg-emerald-50/80 border-emerald-200 text-slate-900 shadow-sm'}`}
+                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-zinc-900/90 hover:bg-zinc-800/90 border-zinc-800 text-white' : 'bg-white hover:bg-emerald-50/80 border-emerald-200 text-slate-900 shadow-sm'}`}
                     >
                       <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-110 transition-transform">
                         <ClipboardList size={15} />
@@ -2427,7 +3622,7 @@ const App: React.FC = () => {
                     {/* Action 4: Mobile Storage Center */}
                     <button
                       onClick={() => setShowPhoneStorageModal(true)}
-                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-amber-950/60 hover:bg-amber-900/80 border-amber-500/30 text-white' : 'bg-white hover:bg-amber-50/80 border-amber-200 text-slate-900 shadow-sm'}`}
+                      className={`p-2.5 sm:p-3 rounded-2xl backdrop-blur-xl shadow-md transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center sm:text-left group active:scale-95 border ${isDarkMode ? 'bg-zinc-900/90 hover:bg-zinc-800/90 border-zinc-800 text-white' : 'bg-white hover:bg-amber-50/80 border-amber-200 text-slate-900 shadow-sm'}`}
                     >
                       <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-amber-600 to-orange-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-110 transition-transform">
                         <HardDrive size={15} />
@@ -2439,81 +3634,114 @@ const App: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* 12-Column Responsive Layout for Desktop */}
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    {/* Left Column (12 cols or 8 cols): Practice Tests, Categories & Upload */}
-                    <div className="lg:col-span-12 space-y-6">
-
-                  {/* RECENT PRACTICE TESTS (INSTANT 1-CLICK PLAY) */}
-                  {library.length > 0 && (
-                    <div className="mt-4 pt-1">
-                      <div className="flex items-center justify-between mb-3 px-1">
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-md shadow-emerald-500/30">
-                            <Play size={13} fill="currentColor" />
-                          </div>
-                          <h3 className={`text-xs sm:text-sm font-black uppercase tracking-widest ${isDarkMode ? 'text-white/95' : 'text-slate-900'}`}>
-                            RECENT PRACTICE TESTS
-                          </h3>
+                  {/* AI PPT & PDF Lecture Maker Launch Card on Home Page */}
+                  <div
+                    className={`rounded-2xl p-4 sm:p-5 border shadow-md transition-all ${
+                      isDarkMode
+                        ? 'bg-gradient-to-r from-slate-900 via-[#1b1610] to-slate-900 border-amber-500/30 text-white'
+                        : 'bg-gradient-to-r from-amber-50 via-[#fcf6ea] to-orange-50 border-amber-300/80 text-slate-900'
+                    }`}
+                  >
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-600 via-orange-600 to-rose-600 text-white flex items-center justify-center shrink-0 shadow-md">
+                          <Presentation size={22} />
                         </div>
-                        <button
-                          onClick={() => navigateTo('LIBRARY')}
-                          className={`text-[10px] font-black uppercase tracking-widest px-3 py-1.5 rounded-full border transition-all flex items-center gap-1.5 ${
-                            isDarkMode
-                              ? 'text-emerald-300 border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/60 shadow-emerald-950/30'
-                              : 'text-emerald-700 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 shadow-sm'
-                          }`}
-                        >
-                          View All ({library.length}) <ArrowRight size={11} />
-                        </button>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm sm:text-base font-black tracking-tight">
+                              AI PPT &amp; Lecture PDF Studio
+                            </h3>
+                            <span className="px-2 py-0.5 rounded-md bg-amber-600 text-white text-[9px] font-black uppercase tracking-wider">
+                              Lecture Notes + PYQ Deck
+                            </span>
+                          </div>
+                          <p
+                            className={`text-xs mt-1 leading-relaxed ${
+                              isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                            }`}
+                          >
+                            Build full coaching-style PPTX &amp; PDF decks with Cover Slides, Bilingual Flowcharts, Timeline Cards, Previous Year MCQs, Answer Key Grids, Watermark &amp; Custom Header/Footer.
+                          </p>
+                        </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                        {library.slice(0, 4).map((q, idx) => {
-                          const cat = categories.find(c => c.id === q.categoryId);
-                          return (
-                            <div
-                              key={q.id}
-                              className={`p-3.5 rounded-2xl border shadow-lg transition-all flex flex-col justify-between gap-3 group hover:scale-[1.02] ${
-                                isDarkMode
-                                  ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700 shadow-black/40'
-                                  : 'bg-white border-slate-200/90 hover:border-slate-300 shadow-sm'
-                              }`}
-                            >
-                              <div className="flex items-start gap-3 min-w-0">
-                                <span className={`w-7 h-7 shrink-0 rounded-xl text-[11px] font-black flex items-center justify-center shadow-sm ${
-                                  isDarkMode ? 'bg-slate-800 text-indigo-300 border border-slate-700' : 'bg-slate-100 text-indigo-700 border border-slate-200'
-                                }`}>
-                                  #{idx + 1}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <h4 className={`text-xs sm:text-sm font-black truncate leading-tight ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                                    {q.title}
-                                  </h4>
-                                  <div className="flex items-center gap-2 mt-1.5">
-                                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
-                                      {q.questions.length} MCQs
-                                    </span>
-                                    {cat && (
-                                      <span className={`text-[8.5px] font-bold px-2 py-0.5 rounded-md truncate max-w-[110px] ${
-                                        isDarkMode ? 'bg-indigo-950/70 text-indigo-300 border border-indigo-800/50' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                      }`}>
-                                        {cat.name}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
+                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => openPresentationStudio('ai')}
+                          className="px-3.5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-black tracking-tight shadow-sm whitespace-nowrap flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                        >
+                          <Sparkles size={14} />
+                          <span>Create with AI</span>
+                        </button>
+                        <button
+                          onClick={() => openPresentationStudio('pdf')}
+                          className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                            isDarkMode
+                              ? 'bg-slate-800 border-slate-700 hover:bg-slate-700 text-slate-100'
+                              : 'bg-white border-amber-300 hover:bg-amber-100/60 text-slate-800'
+                          }`}
+                        >
+                          <FileType size={14} className="text-rose-500" />
+                          <span>Notes PDF &rarr; PPT</span>
+                        </button>
+                        <button
+                          onClick={() => openPresentationStudio('library', library[0] || null)}
+                          className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                            isDarkMode
+                              ? 'bg-slate-800 border-slate-700 hover:bg-slate-700 text-slate-100'
+                              : 'bg-white border-amber-300 hover:bg-amber-100/60 text-slate-800'
+                          }`}
+                        >
+                          <Layers size={14} className="text-indigo-500" />
+                          <span>Quiz &rarr; Slides</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
 
-                              <button
-                                onClick={() => handleInitiateQuiz(q)}
-                                className="w-full py-2 rounded-xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-white text-[10px] font-black uppercase tracking-wider shadow-md shadow-emerald-500/25 active:scale-95 transition-all flex items-center justify-center gap-1.5"
-                              >
-                                <Play size={12} fill="currentColor" /> START QUIZ
-                              </button>
-                            </div>
-                          );
-                        })}
+                  {/* 12-Column Responsive Layout for Desktop */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    {/* Left Column (8 cols on lg+): Practice Tests, Categories & Upload */}
+                    <div className="lg:col-span-8 space-y-6">
+
+                  {/* Paused Session Resume Banner */}
+                  {pausedSession && (
+                    <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-500 via-orange-600 to-rose-600 text-white shadow-lg border border-white/25 relative overflow-hidden">
+                      <div className="absolute top-0 right-0 w-40 h-40 bg-white/10 rounded-full blur-3xl -mr-12 -mt-12 pointer-events-none" />
+                      
+                      <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div>
+                          <div className="flex items-center gap-2.5 mb-1">
+                             <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider bg-white/25 px-2.5 py-0.5 rounded-full border border-white/30">
+                                IN PROGRESS
+                             </span>
+                             <h4 className="font-black text-sm sm:text-base tracking-tight drop-shadow-sm truncate max-w-[240px]">{pausedSession.quiz.title}</h4>
+                          </div>
+                          <p className="text-[11px] text-orange-100 font-semibold drop-shadow-sm">Question {pausedSession.currentQuestionIndex + 1} of {pausedSession.quiz.questions.length} • Elapsed: {formatDuration(pausedSession.timer)}</p>
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <button 
+                            onClick={() => resumePausedSession(pausedSession)}
+                            className="flex-1 sm:flex-none px-5 py-2.5 bg-white text-orange-600 hover:bg-orange-50 font-black text-[10px] uppercase tracking-widest rounded-2xl shadow-xl active:scale-95 transition-all flex items-center justify-center gap-2"
+                          >
+                            <Play size={13} fill="currentColor" /> RESUME QUIZ
+                          </button>
+                          <button 
+                            onClick={() => startFreshFromPausedSession(pausedSession)}
+                            className="px-3.5 py-2.5 bg-transparent border border-white/40 hover:bg-white/15 text-white font-black text-[10px] uppercase tracking-widest rounded-2xl transition-all flex items-center justify-center gap-1.5"
+                            title="Start this test from beginning"
+                          >
+                            <RotateCcw size={13} /> Restart
+                          </button>
+                          <button 
+                            onClick={discardPausedSession}
+                            className="w-10 h-10 bg-transparent border border-white/40 hover:bg-white/15 text-white rounded-2xl transition-all flex items-center justify-center shrink-0"
+                            title="Discard Paused Session"
+                          >
+                            <X size={15} />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -2553,134 +3781,58 @@ const App: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Paused Session Resume Banner */}
-                  {pausedSession && (
-                    <div className="p-4 sm:p-5 rounded-[1.75rem] bg-gradient-to-br from-amber-500 via-orange-600 to-rose-600 text-white shadow-[0_0_30px_rgba(245,123,54,0.45)] border border-white/25 animate-in fade-in zoom-in-95 duration-500 relative overflow-hidden">
-                      <div className="absolute top-0 right-0 w-40 h-40 bg-white/10 rounded-full blur-3xl -mr-12 -mt-12 pointer-events-none" />
-                      
-                      <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div>
-                          <div className="flex items-center gap-2.5 mb-1">
-                             <span className="inline-flex items-center gap-1.5 text-[9px] font-black uppercase tracking-widest bg-white/25 backdrop-blur-md px-2.5 py-0.5 rounded-full border border-white/30 shadow-sm">
-                                <span className="w-2 h-2 rounded-full bg-white animate-pulse"></span> IN PROGRESS
-                             </span>
-                             <h4 className="font-black text-sm sm:text-base tracking-tight drop-shadow-sm truncate max-w-[240px]">{pausedSession.quiz.title}</h4>
-                          </div>
-                          <p className="text-[11px] text-orange-100 font-semibold drop-shadow-sm">Question {pausedSession.currentQuestionIndex + 1} of {pausedSession.quiz.questions.length} • Elapsed: {formatDuration(pausedSession.timer)}</p>
-                        </div>
-                        <div className="flex items-center gap-2.5">
-                          <button 
-                            onClick={() => resumePausedSession(pausedSession)}
-                            className="flex-1 sm:flex-none px-5 py-2.5 bg-white text-orange-600 hover:bg-orange-50 font-black text-[10px] uppercase tracking-widest rounded-2xl shadow-xl active:scale-95 transition-all flex items-center justify-center gap-2"
-                          >
-                            <Play size={13} fill="currentColor" /> RESUME QUIZ
-                          </button>
-                          <button 
-                            onClick={() => startFreshFromPausedSession(pausedSession)}
-                            className="px-3.5 py-2.5 bg-transparent border border-white/40 hover:bg-white/15 text-white font-black text-[10px] uppercase tracking-widest rounded-2xl transition-all flex items-center justify-center gap-1.5"
-                            title="Start this test from beginning"
-                          >
-                            <RotateCcw size={13} /> Restart
-                          </button>
-                          <button 
-                            onClick={discardPausedSession}
-                            className="w-10 h-10 bg-transparent border border-white/40 hover:bg-white/15 text-white rounded-2xl transition-all flex items-center justify-center shrink-0"
-                            title="Discard Paused Session"
-                          >
-                            <X size={15} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
                   {/* 1. VIBRANT CATEGORIES SECTION WITH STUNNING COLOR THEMES */}
                   <div className="text-left mt-6">
-                    <div className="flex items-center justify-between mb-3.5 px-1">
-                      <h3 className={`text-xs sm:text-sm font-black uppercase tracking-widest flex items-center gap-2 drop-shadow-md ${isDarkMode ? 'text-white/95' : 'text-slate-900'}`}>
-                        <Sparkles size={16} className="text-fuchsia-400 animate-pulse" /> EXPLORE CATEGORIES & TOPICS
+                    {/* Header Row: Guaranteed 1 Single Clean Line */}
+                    <div className="flex items-center justify-between gap-2 mb-3 px-1 flex-nowrap overflow-x-auto no-scrollbar">
+                      <h3 className={`text-xs sm:text-sm font-black uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap shrink-0 ${isDarkMode ? 'text-zinc-100' : 'text-slate-900'}`}>
+                        <Sparkles size={14} className="text-blue-500 shrink-0" />
+                        <span>Explore Categories</span>
                       </h3>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
                         <button 
                           onClick={() => {
                             setNewFolderParentId('');
                             setShowCreateFolderModal(true);
                           }} 
-                          className={`text-[10px] font-black uppercase tracking-widest backdrop-blur-xl px-3.5 py-1.5 rounded-full border flex items-center gap-1.5 transition-all shadow-md ${isDarkMode ? 'text-emerald-300 hover:text-white bg-emerald-950/50 hover:bg-emerald-900/70 border-emerald-500/40 shadow-emerald-950/30' : 'text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300 shadow-xs'}`}
+                          className={`text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider px-2.5 sm:px-3 py-1.5 rounded-xl border flex items-center gap-1 transition-all whitespace-nowrap active:scale-95 shadow-xs ${
+                            isDarkMode 
+                              ? 'text-emerald-400 hover:text-white bg-emerald-950/40 hover:bg-emerald-900/60 border-emerald-500/30' 
+                              : 'text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300'
+                          }`}
                         >
-                          <FolderPlus size={12} /> Create Folder
+                          <FolderPlus size={11} /> + Folder
                         </button>
                         <button 
                           onClick={() => navigateTo('LIBRARY')} 
-                          className={`text-[10px] font-black uppercase tracking-widest backdrop-blur-xl px-3.5 py-1.5 rounded-full border flex items-center gap-1.5 transition-all shadow-md ${isDarkMode ? 'text-indigo-300 hover:text-white bg-indigo-950/50 hover:bg-indigo-900/70 border-indigo-500/40 shadow-indigo-950/30' : 'text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border-indigo-300 shadow-xs'}`}
+                          className={`text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider px-2.5 sm:px-3 py-1.5 rounded-xl border flex items-center gap-1 transition-all whitespace-nowrap active:scale-95 shadow-xs ${
+                            isDarkMode 
+                              ? 'text-zinc-300 hover:text-white bg-zinc-900 hover:bg-zinc-800 border-zinc-700' 
+                              : 'text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-50 border-slate-200'
+                          }`}
                         >
-                          View All <ArrowRight size={12} />
+                          View All <ArrowRight size={11} />
                         </button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {/* Horizontal Side-Slide System with 100% Equal Box Dimensions */}
+                    <div className="flex items-center gap-3 overflow-x-auto pb-3 pt-1 px-1 snap-x snap-mandatory no-scrollbar scroll-smooth">
                       {categories.filter(c => !c.parentId).map((cat, index) => {
                         const subCats = categories.filter(c => c.parentId === cat.id);
                         const catQuizCount = library.filter(q => q.categoryId === cat.id).length;
 
                         // Distinct ultra-vibrant, premium color themes for categories with full light & dark mode support
-                        const themeGradients = [
-                          {
-                            bg: isDarkMode 
-                              ? 'from-indigo-950/80 via-purple-950/50 to-slate-900/90 border-indigo-500/40 shadow-[0_8px_30px_rgba(99,102,241,0.2)]' 
-                              : 'from-indigo-50 via-purple-50/70 to-white border-indigo-200 shadow-lg shadow-indigo-100/60',
-                            iconBg: 'from-indigo-600 via-purple-600 to-violet-700',
-                            titleColor: isDarkMode ? 'text-white group-hover:text-indigo-200' : 'text-slate-900 group-hover:text-indigo-700',
-                            badge: isDarkMode ? 'bg-indigo-500/25 text-indigo-200 border-indigo-500/40' : 'bg-indigo-100/80 text-indigo-900 border-indigo-200/80',
-                            chipBg: isDarkMode ? 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/30 text-indigo-200' : 'bg-white hover:bg-indigo-50 border-indigo-200 text-indigo-800 shadow-2xs'
-                          },
-                          {
-                            bg: isDarkMode 
-                              ? 'from-cyan-950/80 via-teal-950/50 to-slate-900/90 border-cyan-500/40 shadow-[0_8px_30px_rgba(6,182,212,0.2)]' 
-                              : 'from-teal-50 via-cyan-50/70 to-white border-teal-200 shadow-lg shadow-teal-100/60',
-                            iconBg: 'from-cyan-500 via-teal-500 to-blue-600',
-                            titleColor: isDarkMode ? 'text-white group-hover:text-cyan-200' : 'text-slate-900 group-hover:text-teal-700',
-                            badge: isDarkMode ? 'bg-cyan-500/25 text-cyan-200 border-cyan-500/40' : 'bg-teal-100/80 text-teal-900 border-teal-200/80',
-                            chipBg: isDarkMode ? 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/30 text-cyan-200' : 'bg-white hover:bg-teal-50 border-teal-200 text-teal-800 shadow-2xs'
-                          },
-                          {
-                            bg: isDarkMode 
-                              ? 'from-rose-950/80 via-pink-950/50 to-slate-900/90 border-rose-500/40 shadow-[0_8px_30px_rgba(244,63,94,0.2)]' 
-                              : 'from-rose-50 via-pink-50/70 to-white border-rose-200 shadow-lg shadow-rose-100/60',
-                            iconBg: 'from-rose-500 via-pink-500 to-purple-600',
-                            titleColor: isDarkMode ? 'text-white group-hover:text-rose-200' : 'text-slate-900 group-hover:text-rose-700',
-                            badge: isDarkMode ? 'bg-rose-500/25 text-rose-200 border-rose-500/40' : 'bg-rose-100/80 text-rose-900 border-rose-200/80',
-                            chipBg: isDarkMode ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-200' : 'bg-white hover:bg-rose-50 border-rose-200 text-rose-800 shadow-2xs'
-                          },
-                          {
-                            bg: isDarkMode 
-                              ? 'from-amber-950/80 via-orange-950/50 to-slate-900/90 border-amber-500/40 shadow-[0_8px_30px_rgba(245,158,11,0.2)]' 
-                              : 'from-amber-50 via-orange-50/70 to-white border-amber-200 shadow-lg shadow-amber-100/60',
-                            iconBg: 'from-amber-500 via-orange-500 to-yellow-600',
-                            titleColor: isDarkMode ? 'text-white group-hover:text-amber-200' : 'text-slate-900 group-hover:text-amber-800',
-                            badge: isDarkMode ? 'bg-amber-500/25 text-amber-200 border-amber-500/40' : 'bg-amber-100/80 text-amber-900 border-amber-200/80',
-                            chipBg: isDarkMode ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/30 text-amber-200' : 'bg-white hover:bg-amber-50 border-amber-200 text-amber-900 shadow-2xs'
-                          },
-                          {
-                            bg: isDarkMode 
-                              ? 'from-emerald-950/80 via-teal-950/50 to-slate-900/90 border-emerald-500/40 shadow-[0_8px_30px_rgba(16,185,129,0.2)]' 
-                              : 'from-emerald-50 via-teal-50/70 to-white border-emerald-200 shadow-lg shadow-emerald-100/60',
-                            iconBg: 'from-emerald-500 via-teal-500 to-green-600',
-                            titleColor: isDarkMode ? 'text-white group-hover:text-emerald-200' : 'text-slate-900 group-hover:text-emerald-800',
-                            badge: isDarkMode ? 'bg-emerald-500/25 text-emerald-200 border-emerald-500/40' : 'bg-emerald-100/80 text-emerald-900 border-emerald-200/80',
-                            chipBg: isDarkMode ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-200' : 'bg-white hover:bg-emerald-50 border-emerald-200 text-emerald-900 shadow-2xs'
-                          },
-                          {
-                            bg: isDarkMode 
-                              ? 'from-blue-950/80 via-indigo-950/50 to-slate-900/90 border-blue-500/40 shadow-[0_8px_30px_rgba(59,130,246,0.2)]' 
-                              : 'from-sky-50 via-blue-50/70 to-white border-blue-200 shadow-lg shadow-blue-100/60',
-                            iconBg: 'from-blue-600 via-indigo-600 to-cyan-600',
-                            titleColor: isDarkMode ? 'text-white group-hover:text-blue-200' : 'text-slate-900 group-hover:text-blue-800',
-                            badge: isDarkMode ? 'bg-blue-500/25 text-blue-200 border-blue-500/40' : 'bg-blue-100/80 text-blue-900 border-blue-200/80',
-                            chipBg: isDarkMode ? 'bg-blue-500/15 hover:bg-blue-500/25 border-blue-500/30 text-blue-200' : 'bg-white hover:bg-blue-50 border-blue-200 text-blue-900 shadow-2xs'
-                          }
-                        ];
+                        const cardTone = {
+                          bg: isDarkMode
+                            ? 'from-slate-900 to-slate-950 border-slate-800'
+                            : 'from-white to-slate-50 border-slate-200',
+                          iconBg: 'from-slate-800 via-slate-900 to-black',
+                          titleColor: isDarkMode ? 'text-white group-hover:text-slate-300' : 'text-slate-900 group-hover:text-slate-700',
+                          badge: isDarkMode ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-slate-100 text-slate-800 border-slate-200',
+                          chipBg: isDarkMode ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200' : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800'
+                        };
+                        const themeGradients = [cardTone];
 
                         const theme = themeGradients[index % themeGradients.length];
 
@@ -2700,55 +3852,69 @@ const App: React.FC = () => {
                             return key ? iconMap[key] : '📁';
                         };
 
+                        const folderIcon = cat.icon || getIcon(cat.name);
                         return (
-                          <div 
-                            key={cat.id}
-                            className={`relative p-5 rounded-[2rem] bg-gradient-to-br ${theme.bg} backdrop-blur-2xl border overflow-hidden flex flex-col justify-between transition-all hover:scale-[1.02] group cursor-pointer`}
-                            onClick={() => {
-                              setSelectedCategoryFilter(cat.id);
-                              setSelectedSubCategoryFilter('ALL');
-                              navigateTo('LIBRARY');
-                            }}
-                          >
-                            <div className="relative z-10">
-                                <div className="flex items-center gap-4">
-                                  <div className={`w-14 h-14 rounded-2xl bg-gradient-to-tr ${theme.iconBg} shadow-xl flex items-center justify-center shrink-0 text-3xl drop-shadow-lg group-hover:scale-110 transition-transform`}>
-                                     {cat.icon || getIcon(cat.name)}
+                            <div 
+                              key={cat.id}
+                              className={`w-[260px] sm:w-[280px] h-[155px] shrink-0 snap-start relative p-4 rounded-2xl ${isDarkMode ? 'bg-gradient-to-br from-zinc-900 via-zinc-900/90 to-zinc-950/80 border-zinc-800 hover:border-zinc-700' : 'bg-gradient-to-br from-white via-white to-slate-50 border-slate-200/90 hover:border-blue-300'} border overflow-hidden flex flex-col justify-between transition-all duration-200 hover:scale-[1.02] hover:shadow-lg group cursor-pointer shadow-sm backdrop-blur-md`}
+                              onClick={() => {
+                                setSelectedCategoryFilter(cat.id);
+                                setSelectedSubCategoryFilter('ALL');
+                                navigateTo('LIBRARY');
+                              }}
+                            >
+                              {/* Background Watermark Icon safely clipped */}
+                              <div className="absolute inset-0 overflow-hidden rounded-2xl pointer-events-none">
+                                <div className="absolute -right-3 -bottom-3 text-7xl opacity-10 dark:opacity-15 select-none group-hover:scale-110 group-hover:opacity-20 transition-all">
+                                  {folderIcon}
+                                </div>
+                              </div>
+
+                              {/* Top Part: Icon Badge + Folder Name + Arrow */}
+                              <div className="relative z-10">
+                                <div className="flex items-center gap-3">
+                                  <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-blue-500/15 via-indigo-500/10 to-transparent dark:from-blue-500/25 dark:via-indigo-500/15 border border-blue-500/20 dark:border-blue-400/20 flex items-center justify-center shrink-0 text-2xl shadow-xs group-hover:scale-105 transition-transform overflow-hidden">
+                                    <span className="leading-none select-none">{folderIcon}</span>
                                   </div>
                                   <div className="flex-1 min-w-0">
-                                    <h4 className={`font-black text-base sm:text-lg mb-1 leading-tight drop-shadow-xs transition-colors truncate ${theme.titleColor}`}>{cat.name}</h4>
-                                    <div className={`inline-flex px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest shadow-2xs border ${theme.badge}`}>
-                                      {catQuizCount} Tests • {subCats.length > 0 ? subCats.length : 1} Topics
+                                    <h4 className={`font-black text-sm sm:text-base leading-tight truncate transition-colors group-hover:text-blue-500 ${isDarkMode ? 'text-zinc-100' : 'text-slate-900'}`}>
+                                      {cat.name}
+                                    </h4>
+                                    <div className="flex items-center gap-1.5 mt-1">
+                                      <span className="inline-flex px-2 py-0.5 rounded-md text-[8.5px] font-black uppercase tracking-wider border bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20">
+                                        {subCats.length > 0 ? `${subCats.length} Subfolders` : 'Practice Folder'}
+                                      </span>
                                     </div>
                                   </div>
+                                  <ChevronRight size={15} className="text-slate-400 group-hover:text-blue-500 group-hover:translate-x-0.5 transition-all shrink-0" />
                                 </div>
+                              </div>
 
-                                {/* Sub-categories chips */}
-                                {subCats.length > 0 && (
-                                  <div className={`flex flex-wrap gap-1.5 mt-4 pt-3.5 border-t ${isDarkMode ? 'border-white/10' : 'border-slate-200/80'}`}>
-                                    {subCats.slice(0, 4).map(sub => {
-                                      return (
-                                        <button
-                                          key={sub.id}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setSelectedCategoryFilter(cat.id);
-                                            setSelectedSubCategoryFilter(sub.id);
-                                            navigateTo('LIBRARY');
-                                          }}
-                                          className={`px-3 py-1 rounded-xl text-[9.5px] font-bold ${theme.chipBg} border shadow-2xs backdrop-blur-xl transition-all flex items-center gap-1 group/chip active:scale-95`}
-                                        >
-                                          {sub.name}
-                                        </button>
-                                      );
-                                    })}
-                                    {subCats.length > 4 && (
-                                      <span className={`px-2 py-1 text-[9.5px] font-bold ${isDarkMode ? 'text-white/60' : 'text-slate-500'}`}>+{subCats.length - 4} more</span>
+                              {/* Bottom Part: Subfolder Chips in 1 neat clamped row */}
+                              <div className="relative z-10 pt-2 border-t border-slate-200/50 dark:border-zinc-800/80">
+                                {subCats.length > 0 ? (
+                                  <div className="flex items-center gap-1 overflow-hidden no-scrollbar">
+                                    {subCats.slice(0, 3).map(sub => (
+                                      <span 
+                                        key={sub.id} 
+                                        className={`px-2 py-0.5 rounded-lg text-[9px] font-bold ${isDarkMode ? 'bg-zinc-800 text-zinc-200 border-zinc-700/60' : 'bg-slate-100 text-slate-700 border-slate-200'} border truncate max-w-[85px] shrink-0`}
+                                      >
+                                        {sub.name}
+                                      </span>
+                                    ))}
+                                    {subCats.length > 3 && (
+                                      <span className={`text-[8.5px] font-bold shrink-0 ${isDarkMode ? 'text-zinc-500' : 'text-slate-400'}`}>
+                                        +{subCats.length - 3}
+                                      </span>
                                     )}
                                   </div>
+                                ) : (
+                                  <span className={`text-[9.5px] font-bold flex items-center gap-1 ${isDarkMode ? 'text-zinc-500' : 'text-slate-400'}`}>
+                                    <span>Tap to open tests</span> &rarr;
+                                  </span>
                                 )}
+                              </div>
                             </div>
-                          </div>
                         );
                       })}
 
@@ -2760,6 +3926,105 @@ const App: React.FC = () => {
                     </div>
                   </div>
                   
+                  {/* RECENT PRACTICE TESTS (INSTANT 1-CLICK PLAY) */}
+                  {library.length > 0 && (
+                    <div className="mt-4 pt-1">
+                      <div className="flex items-center justify-between mb-3 px-1">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-md shadow-emerald-500/30">
+                            <Play size={13} fill="currentColor" />
+                          </div>
+                          <h3 className={`text-xs sm:text-sm font-black uppercase tracking-widest ${isDarkMode ? 'text-white/95' : 'text-slate-900'}`}>
+                            RECENT PRACTICE TESTS
+                          </h3>
+                        </div>
+                        <button
+                          onClick={() => navigateTo('LIBRARY')}
+                          className={`text-[10px] font-black uppercase tracking-widest px-3 py-1.5 rounded-full border transition-all flex items-center gap-1.5 ${
+                            isDarkMode
+                              ? 'text-emerald-300 border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/60 shadow-emerald-950/30'
+                              : 'text-emerald-700 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 shadow-sm'
+                          }`}
+                        >
+                          View All ({library.length}) <ArrowRight size={11} />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {(() => {
+                          const recentQuizzes = recentTestIds
+                            .map(id => library.find(q => q.id === id))
+                            .filter((q): q is StoredQuiz => !!q)
+                            .slice(0, 3);
+                          
+                          // Fallback to library slice if no recent tests yet
+                          const displayQuizzes = recentQuizzes.length > 0 ? recentQuizzes : library.slice(0, 3);
+                          
+                          return displayQuizzes.map((q, idx) => {
+                            const cat = categories.find(c => c.id === q.categoryId);
+                            return (
+                              <div
+                                key={q.id}
+                                className={`p-3.5 rounded-2xl border shadow-sm transition-all flex flex-col justify-between gap-3 group hover:scale-[1.01] ${
+                                  isDarkMode
+                                    ? 'bg-zinc-900/95 border-zinc-800 hover:border-zinc-700 shadow-black/40'
+                                    : 'bg-white border-slate-200/90 hover:border-slate-300 shadow-sm'
+                                }`}
+                              >
+                                <div className="flex items-start gap-3 min-w-0">
+                                  <span className={`w-7 h-7 shrink-0 rounded-xl text-[11px] font-black flex items-center justify-center shadow-sm ${
+                                    isDarkMode ? 'bg-zinc-800 text-zinc-200 border border-zinc-700' : 'bg-slate-100 text-indigo-700 border border-slate-200'
+                                  }`}>
+                                    #{idx + 1}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <h4 className={`text-xs sm:text-sm font-black truncate leading-tight ${isDarkMode ? 'text-zinc-100' : 'text-slate-900'}`}>
+                                      {q.title}
+                                    </h4>
+                                    <div className="flex items-center gap-2 mt-1.5">
+                                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
+                                        {q.questions.length} MCQs
+                                      </span>
+                                      {cat && (
+                                        <span className={`text-[8.5px] font-bold px-2 py-0.5 rounded-md truncate max-w-[110px] ${
+                                          isDarkMode ? 'bg-zinc-800 text-zinc-300 border border-zinc-700' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                        }`}>
+                                          {cat.name}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => handleInitiateQuiz(q)}
+                                    className="flex-1 py-2 rounded-xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-white text-[10px] font-black uppercase tracking-wider shadow-md shadow-emerald-500/25 active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                                  >
+                                    <Play size={12} fill="currentColor" /> START QUIZ
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setFlashcardDeck(q.questions);
+                                      setFlashcardTitle(q.title);
+                                      setFlashcardSubtitle(`${q.questions.length} Flashcards`);
+                                      setShowFlashcardModal(true);
+                                    }}
+                                    className="px-2.5 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/50 text-purple-600 dark:text-purple-400 border border-purple-200 dark:border-purple-800 text-[10px] font-black uppercase tracking-wider active:scale-95 transition-all flex items-center justify-center gap-1 shrink-0"
+                                    title="Revise quiz as interactive flashcards"
+                                  >
+                                    <Layers size={12} />
+                                    <span className="hidden xs:inline">Cards</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          });
+                        })()}
+                      </div>
+                    </div>
+                  )}
+
                   {/* 2. FILE UPLOAD & IMPORT AREA */}
                   <div id="qf_upload_section" className="mt-8 pt-2">
                     {/* Header Bar */}
@@ -3002,7 +4267,7 @@ const App: React.FC = () => {
                             className="w-full py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-blue-500/20 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
                          >
                             <Zap size={14} fill="currentColor" className="text-amber-300" />
-                            Forge Quiz Now ({aiQuestionCount} MCQs)
+                            Start AI Practice Quiz / क्विज़ शुरू करें
                          </button>
                       </div>
                    </div>
@@ -3055,7 +4320,7 @@ const App: React.FC = () => {
                                <p className="text-[10px] text-slate-400">Offline caching & Cloud</p>
                             </div>
                          </div>
-                         <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                         <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
                       </div>
                       
                       <div className="space-y-2 text-xs">
@@ -3084,12 +4349,12 @@ const App: React.FC = () => {
                          >
                            Manage Cache
                          </button>
-                         <button
+                         {isAdmin && <button
                            onClick={() => setShowMongoModal(true)}
                            className="py-1.5 px-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-bold text-[9px] uppercase tracking-wider border border-emerald-300 dark:border-emerald-700/50 text-center"
                          >
                            Sync Cloud
-                         </button>
+                         </button>}
                       </div>
                    </div>
                 </div>
@@ -3101,37 +4366,15 @@ const App: React.FC = () => {
 
         {tab === 'AI_PROMPT' && (
           <div className="animate-in fade-in slide-in-from-bottom-3 space-y-4 sm:space-y-6 w-full max-w-7xl mx-auto pt-1 sm:pt-3 px-3 sm:px-6 lg:px-8 pb-20">
-             {/* Studio Header - Modern Tech Slate/Emerald Theme */}
-             <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-slate-900 border border-slate-800 text-white p-4 sm:p-7 shadow-xl">
-                <div className="absolute -right-12 -top-12 w-48 h-48 sm:w-64 sm:h-64 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
-                <div className="absolute right-1/3 -bottom-12 w-40 h-40 bg-emerald-500/10 rounded-full blur-2xl pointer-events-none" />
-                
-                <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-6">
-                   <div className="flex items-center gap-3 sm:gap-4">
-                      <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-emerald-500 text-white flex items-center justify-center shadow-md shadow-indigo-500/20 shrink-0">
-                         <Sparkles size={24} className="text-amber-300" />
-                      </div>
-                      <div>
-                         <div className="flex items-center gap-2 flex-wrap">
-                            <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white uppercase">AI Quiz Forge</h2>
-                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[9px] font-black uppercase tracking-wider flex items-center gap-1">
-                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                               Gemini 2.5 Flash Active
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 border border-blue-500/30 text-[9px] font-bold uppercase tracking-wider">
-                               Bilingual Enabled
-                            </span>
-                         </div>
-                         <p className="text-xs sm:text-sm text-slate-300 mt-1 max-w-2xl font-normal leading-relaxed">
-                            Generate strictly relevant, syllabus-accurate MCQs with Hindi & English bilingual statements and detailed explanations.
-                         </p>
-                      </div>
+             {/* Studio Header - Minimal & Clean */}
+             <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-slate-900 border border-slate-800 text-white p-4 sm:p-5 shadow-xl">
+                <div className="relative z-10 flex items-center gap-3">
+                   <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-emerald-500 text-white flex items-center justify-center shadow-md shadow-indigo-500/20 shrink-0">
+                      <Sparkles size={20} className="text-amber-300" />
                    </div>
-
-                   <div className="hidden md:flex items-center gap-2 shrink-0">
-                      <div className="px-3 py-1.5 rounded-xl bg-slate-800/90 border border-slate-700/80 text-slate-300 font-semibold text-xs flex items-center gap-2">
-                         <Zap size={14} className="text-amber-400" /> 100% Topic Grounded
-                      </div>
+                   <div>
+                      <h2 className="text-base sm:text-xl font-black tracking-tight text-white uppercase">AI Quiz Forge</h2>
+                      <p className="text-[11px] text-slate-400">Generate custom MCQs instantly with Gemini AI</p>
                    </div>
                 </div>
              </div>
@@ -3216,34 +4459,22 @@ const App: React.FC = () => {
                             </div>
                          </div>
 
-                         {/* Number of Questions Selector */}
-                         <div className="space-y-2">
-                            <div className="flex items-center justify-between">
-                               <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                                 <Timer size={15} className="text-amber-500" /> Number of MCQs / प्रश्न संख्या
-                               </label>
-                               <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800">
-                                 Selected: {aiQuestionCount}
-                               </span>
+                         {/* Fast Start Streaming Mode Badge (3 Initial Qs + Auto Background Backup) */}
+                         <div className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
+                           isDarkMode ? 'bg-indigo-950/40 border-indigo-800/40 text-indigo-300' : 'bg-indigo-50/90 border-indigo-200 text-indigo-900'
+                         }`}>
+                            <div className="flex items-center gap-2.5">
+                               <div className="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
+                                  <Zap size={16} className="text-amber-500 fill-amber-500" />
+                               </div>
+                               <div>
+                                  <div className="text-xs font-black">Fast Start: 3 Initial Questions</div>
+                                  <div className="text-[10px] text-slate-400 dark:text-slate-400">Continuous backup questions generate automatically in background</div>
+                               </div>
                             </div>
-                            <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
-                               {[5, 10, 15, 20, 25].map(cnt => (
-                                  <button
-                                     key={cnt}
-                                     type="button"
-                                     onClick={() => setAiQuestionCount(cnt)}
-                                     className={`py-2 px-1 rounded-xl text-xs font-black transition-all border text-center ${
-                                       aiQuestionCount === cnt
-                                         ? 'bg-amber-500 text-white border-amber-500 shadow-xs ring-2 ring-amber-400/30'
-                                         : isDarkMode
-                                           ? 'bg-slate-950/40 text-slate-400 border-slate-800 hover:border-slate-700'
-                                           : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
-                                     }`}
-                                  >
-                                     {cnt} Qs
-                                  </button>
-                               ))}
-                            </div>
+                            <span className="text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-lg bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 shrink-0 border border-indigo-500/30">
+                               Auto Stream
+                            </span>
                          </div>
 
                          {/* Topic Input Textarea */}
@@ -3263,16 +4494,40 @@ const App: React.FC = () => {
                                )}
                             </div>
                             <div className="relative">
+                               {aiImageBase64 && (
+                                  <div className="absolute top-2 right-2 flex items-center gap-2 bg-white/90 dark:bg-slate-900/90 p-1.5 rounded-lg shadow-sm border border-slate-200 dark:border-slate-700 z-10 backdrop-blur-md">
+                                     <img src={`data:${aiImageMimeType};base64,${aiImageBase64}`} alt="Uploaded context" className="h-10 w-10 object-cover rounded shadow-sm border border-slate-200/50" />
+                                     <button onClick={() => { setAiImageBase64(''); setAiImageMimeType(''); }} className="p-1 hover:bg-rose-100 hover:text-rose-600 rounded-md transition-colors"><X size={14}/></button>
+                                  </div>
+                               )}
                                <textarea 
                                   value={aiPrompt} 
                                   onChange={(e) => setAiPrompt(e.target.value)} 
-                                  placeholder="e.g. SSC CGL 2024 Ancient History Gupta Empire, Class 10 Physics Electricity, Indian Constitution Articles 14 to 32, React 19..." 
-                                  className={`w-full h-28 sm:h-32 p-3 sm:p-4 border rounded-xl sm:rounded-2xl focus:ring-4 focus:ring-indigo-500/20 outline-none text-xs sm:text-sm font-medium transition-all resize-none ${
+                                  placeholder="e.g. SSC CGL 2024 Ancient History Gupta Empire, Class 10 Physics Electricity... Or upload an image!" 
+                                  className={`w-full h-28 sm:h-32 p-3 sm:p-4 border rounded-xl sm:rounded-2xl focus:ring-4 focus:ring-indigo-500/20 outline-none text-xs sm:text-sm font-medium transition-all resize-none pb-10 ${
                                     isDarkMode 
                                       ? 'bg-slate-950 border-slate-800 text-white focus:border-indigo-500 placeholder-slate-600' 
                                       : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-indigo-500 placeholder-slate-400'
                                   }`} 
                                />
+                               <div className="absolute bottom-2.5 left-3 flex items-center">
+                                  <label className="cursor-pointer group flex items-center justify-center p-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 dark:bg-slate-800 dark:hover:bg-indigo-900/30 transition-all border border-transparent hover:border-indigo-200 dark:hover:border-indigo-500/30">
+                                     <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        if (file) {
+                                           const reader = new FileReader();
+                                           reader.onload = (ev) => {
+                                              const b64 = (ev.target?.result as string).split(',')[1];
+                                              setAiImageBase64(b64);
+                                              setAiImageMimeType(file.type);
+                                           };
+                                           reader.readAsDataURL(file);
+                                        }
+                                     }} />
+                                     <Sparkles size={14} className="text-slate-400 group-hover:text-indigo-500 transition-colors" />
+                                     <span className="ml-1 text-[10px] font-bold text-slate-500 group-hover:text-indigo-600">Attach Image</span>
+                                  </label>
+                               </div>
                                <div className="absolute bottom-2.5 right-3 text-[10px] font-mono text-slate-400 pointer-events-none">
                                  {aiPrompt.length} chars
                                </div>
@@ -3330,7 +4585,7 @@ const App: React.FC = () => {
                             className="w-full py-3.5 sm:py-4 bg-gradient-to-r from-blue-600 via-indigo-600 to-emerald-600 hover:from-blue-500 hover:to-emerald-500 text-white rounded-xl sm:rounded-2xl font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg shadow-indigo-500/20 active:scale-98 transition-all disabled:opacity-50 disabled:shadow-none flex items-center justify-center gap-2 cursor-pointer"
                          >
                             <Zap size={16} fill="currentColor" className={aiPrompt.trim() ? "text-amber-300" : ""} />
-                            <span>Forge Quiz Session ({aiQuestionCount} MCQs)</span>
+                            <span>Start AI Quiz / क्विज़ शुरू करें</span>
                          </button>
                       </div>
                    </div>
@@ -3339,7 +4594,7 @@ const App: React.FC = () => {
                 {/* Right Column (lg:col-span-5): Exam Presets & AI Assistant */}
                 <div className="lg:col-span-5 space-y-6">
                    {/* Preset Exam Templates */}
-                   <div className={`p-5 sm:p-6 rounded-[2rem] border shadow-lg ${isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-100'}`}>
+                   <div className={`p-5 sm:p-6 rounded-2xl border shadow-sm ${isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
                       <div className="flex items-center gap-2 mb-4">
                          <div className="w-7 h-7 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center font-bold">
                             📚
@@ -3535,18 +4790,39 @@ const App: React.FC = () => {
                             <FolderPlus size={10} /> Move to Folder
                           </button>
 
-                          <button
-                            onClick={() => {
-                              if (selectedQuizIds.length === 0) return;
-                              if (window.confirm(`Delete ${selectedQuizIds.length} selected quizzes?`)) {
-                                handleBulkDeleteQuizzes();
-                              }
-                            }}
-                            disabled={selectedQuizIds.length === 0}
-                            className="px-2.5 py-1 rounded-lg text-[8.5px] font-black uppercase tracking-wider bg-red-600/80 hover:bg-red-600 disabled:opacity-40 text-white transition-all flex items-center gap-1"
-                          >
-                            <Trash2 size={10} /> Delete
-                          </button>
+                          {confirmBulkDelete ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmBulkDelete(false);
+                                  handleBulkDeleteQuizzes();
+                                }}
+                                className="px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider bg-red-600 hover:bg-red-500 text-white transition-all flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 size={10} /> Confirm ({selectedQuizIds.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmBulkDelete(false)}
+                                className="px-2 py-1 rounded-lg text-[9px] font-bold bg-slate-700 hover:bg-slate-600 text-white cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (selectedQuizIds.length === 0) return;
+                                setConfirmBulkDelete(true);
+                              }}
+                              disabled={selectedQuizIds.length === 0}
+                              className="px-2.5 py-1 rounded-lg text-[8.5px] font-black uppercase tracking-wider bg-red-600/80 hover:bg-red-600 disabled:opacity-40 text-white transition-all flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 size={10} /> Delete
+                            </button>
+                          )}
 
                           <button
                             onClick={() => {
@@ -3593,19 +4869,17 @@ const App: React.FC = () => {
                         onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }} 
                         className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap ${selectedCategoryFilter === 'ALL' ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs border-transparent' : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
                       >
-                        📂 All folders ({library.length})
+                        📂 All Folders
                       </button>
                       {categories.filter(c => !c.parentId).map(c => {
-                        const count = library.filter(q => q.categoryId === c.id).length;
                         return (
                           <button 
                             key={c.id} 
                             onClick={() => { setSelectedCategoryFilter(c.id); setSelectedSubCategoryFilter('ALL'); }} 
-                            className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap flex items-center gap-1 ${selectedCategoryFilter === c.id ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs border-transparent' : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                            className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap flex items-center gap-1.5 ${selectedCategoryFilter === c.id ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs border-transparent' : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
                           >
                             <span>{c.icon || '📁'}</span>
                             <span>{c.name}</span>
-                            <span className="opacity-60 text-[8px]">({count})</span>
                           </button>
                         );
                       })}
@@ -3705,27 +4979,31 @@ const App: React.FC = () => {
                                       : `${theme.border} text-slate-900 shadow-3xs`
                                   }`}
                                 >
-                                  {/* Transparent Background Watermark Icon */}
-                                  <div className="absolute -right-2 -bottom-2 text-6xl sm:text-7xl opacity-15 pointer-events-none select-none group-hover:scale-110 group-hover:opacity-25 transition-all">
-                                    {c.icon || '📁'}
+                                  {/* Safely Clipped Background Watermark Icon - Never overflows the box */}
+                                  <div className="absolute inset-0 overflow-hidden rounded-2xl pointer-events-none">
+                                    <div className="absolute -right-2 -bottom-2 text-5xl sm:text-6xl opacity-10 dark:opacity-15 select-none group-hover:scale-110 transition-transform">
+                                      {c.icon || '📁'}
+                                    </div>
                                   </div>
 
                                   <div className="flex items-start justify-between w-full relative z-10">
-                                    {/* Big Transparent / Glass Icon Container */}
-                                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white/60 dark:bg-slate-800/60 backdrop-blur-md border border-white/50 dark:border-slate-700/50 flex items-center justify-center text-2xl sm:text-3xl shrink-0 shadow-inner group-hover:scale-105 transition-transform">
-                                      {c.icon || '📁'}
+                                    {/* Icon Container with internal overflow-hidden to prevent icon overflow */}
+                                    <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white/70 dark:bg-slate-800/80 backdrop-blur-md border border-slate-200/60 dark:border-slate-700/60 flex items-center justify-center text-xl sm:text-2xl shrink-0 shadow-inner group-hover:scale-105 transition-transform overflow-hidden select-none">
+                                      <span className="leading-none">{c.icon || '📁'}</span>
                                     </div>
 
                                     <div className="relative" onClick={(e) => e.stopPropagation()}>
-                                      <button
-                                        onClick={() => setActiveFolderMenuId(activeFolderMenuId === c.id ? null : c.id)}
-                                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80 transition-colors"
-                                        title="Folder Options"
-                                      >
-                                        <MoreVertical size={14} />
-                                      </button>
+                                      {isAdmin && (
+                                        <button
+                                          onClick={() => setActiveFolderMenuId(activeFolderMenuId === c.id ? null : c.id)}
+                                          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80 transition-colors"
+                                          title="Folder Options"
+                                        >
+                                          <MoreVertical size={14} />
+                                        </button>
+                                      )}
                                       {activeFolderMenuId === c.id && (
-                                        <div className="absolute right-0 top-full mt-1 w-40 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-[200] animate-in fade-in zoom-in-95 duration-150">
+                                        <div className="absolute right-0 top-full mt-1 w-40 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-[1000] animate-in fade-in zoom-in-95 duration-150">
                                           <button
                                             onClick={() => {
                                               setActiveFolderMenuId(null);
@@ -3777,13 +5055,14 @@ const App: React.FC = () => {
                                     <h5 className="text-[13px] sm:text-[14px] font-black tracking-tight leading-snug truncate group-hover:text-blue-500 transition-colors">
                                       {c.name}
                                     </h5>
-                                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                                      <span className={`text-[8.5px] sm:text-[9px] font-black px-2 py-0.5 rounded-lg ${theme.badgeBg}`}>
-                                        {folderQuizzes.length} {folderQuizzes.length === 1 ? 'Test' : 'Tests'}
-                                      </span>
-                                      {subCats.length > 0 && (
-                                        <span className="text-[8px] font-bold text-slate-400 dark:text-slate-500">
-                                          &bull; {subCats.length} sub
+                                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                                      {subCats.length > 0 ? (
+                                        <span className={`text-[8.5px] sm:text-[9px] font-black px-2 py-0.5 rounded-lg ${theme.badgeBg} flex items-center gap-1`}>
+                                          <Folder size={10} /> {subCats.length} {subCats.length === 1 ? 'Subfolder' : 'Subfolders'}
+                                        </span>
+                                      ) : (
+                                        <span className={`text-[8.5px] sm:text-[9px] font-black px-2 py-0.5 rounded-lg ${theme.badgeBg} flex items-center gap-1`}>
+                                          <Folder size={10} /> Folder
                                         </span>
                                       )}
                                     </div>
@@ -3797,21 +5076,34 @@ const App: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between mb-2">
-                    <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                      {selectedCategoryFilter === 'ALL' ? 'All Practice Tests' : 'Quizzes In Folder'}
-                    </h4>
-                    <span className="text-[9px] font-bold text-slate-400">
-                      Use ↑↓ or rank badge to reorder
-                    </span>
-                  </div>
+                  {/* In folder view, only show search results if user actively searches */}
+                  {librarySearchQuery.trim() !== '' && (
+                    <>
+                      <div className="flex items-center justify-between mb-2">
+                        <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                          Search Results
+                        </h4>
+                        <span className="text-[9px] font-bold text-slate-400">
+                          Use ↑↓ or rank badge to reorder
+                        </span>
+                      </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5">
                     {library
                       .filter(q => {
                         const matchesMainCat = selectedCategoryFilter === 'ALL' || q.categoryId === selectedCategoryFilter;
                         const matchesSubCat = selectedSubCategoryFilter === 'ALL' || q.subCategoryId === selectedSubCategoryFilter;
                         const matchesSearch = !librarySearchQuery.trim() || q.title.toLowerCase().includes(librarySearchQuery.toLowerCase());
+                        
+                        // If we are at root level (ALL), we only show quizzes if there is a search query, OR if the quiz is paused!
+                        if (selectedCategoryFilter === 'ALL') {
+                          if (librarySearchQuery.trim() !== '') {
+                            return matchesSearch;
+                          }
+                          // Only show if paused
+                          return hasPausedSession(q.id, q.title);
+                        }
+                        
                         return matchesMainCat && matchesSubCat && matchesSearch;
                       })
                       .map((q) => {
@@ -3826,24 +5118,24 @@ const App: React.FC = () => {
                         const tIndex = catIndex >= 0 ? catIndex : 0;
                         const libThemes = [
                           {
-                            bg: isDarkMode ? 'bg-violet-950/40 hover:bg-violet-900/60' : 'bg-gradient-to-br from-violet-50/80 to-fuchsia-50 border-violet-100',
-                            border: isDarkMode ? 'border-violet-900/50 hover:border-violet-700' : 'hover:border-violet-300',
+                            bg: isDarkMode ? 'bg-indigo-950/30 shadow-indigo-900/20 hover:bg-indigo-900/40' : 'bg-indigo-50 shadow-indigo-200/50 hover:bg-indigo-100/80',
+                            border: isDarkMode ? 'border-indigo-800/50 hover:border-indigo-700' : 'border-indigo-200 hover:border-indigo-300',
                           },
                           {
-                            bg: isDarkMode ? 'bg-cyan-950/40 hover:bg-cyan-900/60' : 'bg-gradient-to-br from-cyan-50/80 to-teal-50 border-cyan-100',
-                            border: isDarkMode ? 'border-cyan-900/50 hover:border-cyan-700' : 'hover:border-cyan-300',
+                            bg: isDarkMode ? 'bg-emerald-950/30 shadow-emerald-900/20 hover:bg-emerald-900/40' : 'bg-emerald-50 shadow-emerald-200/50 hover:bg-emerald-100/80',
+                            border: isDarkMode ? 'border-emerald-800/50 hover:border-emerald-700' : 'border-emerald-200 hover:border-emerald-300',
                           },
                           {
-                            bg: isDarkMode ? 'bg-rose-950/40 hover:bg-rose-900/60' : 'bg-gradient-to-br from-rose-50/80 to-pink-50 border-rose-100',
-                            border: isDarkMode ? 'border-rose-900/50 hover:border-rose-700' : 'hover:border-rose-300',
+                            bg: isDarkMode ? 'bg-rose-950/30 shadow-rose-900/20 hover:bg-rose-900/40' : 'bg-rose-50 shadow-rose-200/50 hover:bg-rose-100/80',
+                            border: isDarkMode ? 'border-rose-800/50 hover:border-rose-700' : 'border-rose-200 hover:border-rose-300',
                           },
                           {
-                            bg: isDarkMode ? 'bg-amber-950/40 hover:bg-amber-900/60' : 'bg-gradient-to-br from-amber-50/80 to-orange-50 border-amber-100',
-                            border: isDarkMode ? 'border-amber-900/50 hover:border-amber-700' : 'hover:border-amber-300',
+                            bg: isDarkMode ? 'bg-amber-950/30 shadow-amber-900/20 hover:bg-amber-900/40' : 'bg-amber-50 shadow-amber-200/50 hover:bg-amber-100/80',
+                            border: isDarkMode ? 'border-amber-800/50 hover:border-amber-700' : 'border-amber-200 hover:border-amber-300',
                           },
                           {
-                            bg: isDarkMode ? 'bg-emerald-950/40 hover:bg-emerald-900/60' : 'bg-gradient-to-br from-emerald-50/80 to-teal-50 border-emerald-100',
-                            border: isDarkMode ? 'border-emerald-900/50 hover:border-emerald-700' : 'hover:border-emerald-300',
+                            bg: isDarkMode ? 'bg-violet-950/30 shadow-violet-900/20 hover:bg-violet-900/40' : 'bg-violet-50 shadow-violet-200/50 hover:bg-violet-100/80',
+                            border: isDarkMode ? 'border-violet-800/50 hover:border-violet-700' : 'border-violet-200 hover:border-violet-300',
                           }
                         ];
                         const lTheme = libThemes[tIndex % libThemes.length];
@@ -3865,7 +5157,7 @@ const App: React.FC = () => {
                             className={`group p-2 rounded-xl border shadow-xs hover:shadow-sm hover:scale-[1.005] transition-all flex items-center gap-2 ${
                               isSelected
                                 ? isDarkMode
-                                  ? 'bg-emerald-950/60 border-emerald-500/80 ring-2 ring-emerald-500/30'
+                                  ? 'bg-emerald-950/60 border-emerald-500/60 ring-2 ring-emerald-500/30'
                                   : 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-400/30'
                                 : `${lTheme.bg} ${lTheme.border}`
                             } ${isBulkSelectMode ? 'cursor-pointer' : ''}`}
@@ -3886,48 +5178,14 @@ const App: React.FC = () => {
                               </button>
                             )}
 
-                            {/* Position Reordering Badge and Up/Down Arrows */}
-                            <div className="flex flex-col items-center shrink-0">
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setPositionTargetQuiz(q);
-                                  setPositionInputValue(fullLibraryIndex + 1);
-                                }}
-                                title={`Current Position: #${fullLibraryIndex + 1}. Click to change exact rank.`}
-                                className={`px-1.5 py-0.5 rounded text-[8.5px] font-black transition-all ${
-                                  isDarkMode
-                                    ? 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
-                                    : 'bg-slate-200/80 text-slate-700 hover:bg-slate-300'
-                                }`}
-                              >
-                                #{fullLibraryIndex + 1}
-                              </button>
-
-                              <div className="flex items-center gap-0.5 mt-0.5">
-                                <button
-                                  onClick={(e) => moveQuizPosition(q.id, 'UP', e)}
-                                  disabled={fullLibraryIndex === 0}
-                                  title="Move Up in List"
-                                  className="p-0.5 text-slate-400 hover:text-blue-500 disabled:opacity-20 transition-colors"
-                                >
-                                  <ArrowUp size={10} />
-                                </button>
-                                <button
-                                  onClick={(e) => moveQuizPosition(q.id, 'DOWN', e)}
-                                  disabled={fullLibraryIndex === library.length - 1}
-                                  title="Move Down in List"
-                                  className="p-0.5 text-slate-400 hover:text-blue-500 disabled:opacity-20 transition-colors"
-                                >
-                                  <ArrowDown size={10} />
-                                </button>
-                              </div>
-                            </div>
+                            
 
                             <TopicImage 
                               title={q.title} 
+                              categoryName={catObj?.name}
+                              subCategoryName={subCatObj?.name}
                               customUrl={q.thumbnailUrl || catObj?.thumbnailUrl}
-                              className={`w-8 h-8 shrink-0 rounded-lg object-cover border shadow-3xs ${isDarkMode ? 'border-slate-800' : 'border-slate-150'}`}
+                              className="w-10 h-10 rounded-xl shrink-0"
                             />
                             
                             <div className="flex-1 min-w-0">
@@ -3962,31 +5220,60 @@ const App: React.FC = () => {
                             </div>
 
                              <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                               <button
+                                 onClick={(e) => {
+                                   e.stopPropagation();
+                                   setFlashcardDeck(q.questions);
+                                   setFlashcardTitle(q.title);
+                                   setFlashcardSubtitle(`${q.questions.length} Flashcards`);
+                                   setShowFlashcardModal(true);
+                                 }}
+                                 className="px-2 py-1 bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/50 text-purple-600 dark:text-purple-400 border border-purple-200 dark:border-purple-800 rounded-xl font-black text-[9px] uppercase tracking-wider transition-all shadow-xs active:scale-95 flex items-center gap-1"
+                                 title="Revise quiz as interactive flashcards"
+                               >
+                                 <Layers size={10} /> CARDS
+                               </button>
                                <button 
                                  onClick={() => handleInitiateQuiz(q)}
                                  className="px-3 py-1 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-xl font-black text-[9px] uppercase tracking-widest hover:from-emerald-400 hover:to-teal-400 transition-all shadow-md shadow-emerald-500/30 active:scale-95 flex items-center gap-1">
                                  <Play size={10} fill="currentColor" /> START
                                </button>
-                               <div className="relative">
-                                 <button 
-                                   onClick={(e) => { e.stopPropagation(); setActiveMenuQuizId(activeMenuQuizId === q.id ? null : q.id); }}
-                                   className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-all"
-                                   title="More Options"
-                                 >
-                                   <MoreVertical size={12} />
-                                 </button>
+                               {isAdmin && (
+                                 <div className="relative">
+                                   <button 
+                                     onClick={(e) => { e.stopPropagation(); setActiveMenuQuizId(activeMenuQuizId === q.id ? null : q.id); }}
+                                     className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-all"
+                                     title="More Options"
+                                   >
+                                     <MoreVertical size={12} />
+                                   </button>
 
-                                 {activeMenuQuizId === q.id && (
-                                   <div className="absolute right-0 top-full mt-1 w-44 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
-                                     <button 
-                                       onClick={(e) => { 
-                                         e.stopPropagation();
-                                         setActiveMenuQuizId(null); 
-                                         setTransferModalQuiz(q);
-                                         setTransferCatId(q.categoryId || '');
-                                         setTransferSubCatId(q.subCategoryId || '');
-                                       }}
-                                       className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-1.5"
+                                   {activeMenuQuizId === q.id && (
+                                     <div className="absolute right-0 top-full mt-1 w-44 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
+                                       {(q.isAiGenerated || !q._id) && (
+                                         <>
+                                           <button 
+                                             onClick={(e) => { 
+                                               e.stopPropagation();
+                                               setActiveMenuQuizId(null); 
+                                               publishQuizToCloud(q);
+                                             }}
+                                             className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-black text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 flex items-center gap-1.5"
+                                           >
+                                             <Globe size={11} className="text-amber-500" /> Publish to Cloud (Make Public)
+                                           </button>
+                                           <div className="h-px bg-slate-100 dark:bg-slate-800 my-0.5 mx-1.5" />
+                                         </>
+                                       )}
+                                       <button 
+                                         onClick={(e) => { 
+                                           e.stopPropagation();
+                                           setActiveMenuQuizId(null); 
+                                           setTransferModalQuiz(q);
+                                           setTransferCatId(q.categoryId || '');
+                                           setTransferSubCatId(q.subCategoryId || '');
+                                         }}
+                                         className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-1.5"
                                      >
                                        <FolderPlus size={11} /> Move to Folder / Subfolder
                                      </button>
@@ -4043,6 +5330,7 @@ const App: React.FC = () => {
                                    </div>
                                  )}
                                </div>
+                              )}
                              </div>
                           </div>
                         );
@@ -4053,894 +5341,49 @@ const App: React.FC = () => {
                       const matchesSearch = !librarySearchQuery.trim() || q.title.toLowerCase().includes(librarySearchQuery.toLowerCase());
                       return matchesMainCat && matchesSubCat && matchesSearch;
                     }).length === 0 && (
-                      <div className="col-span-full py-12 text-center opacity-40 text-[10px] font-bold uppercase tracking-widest">No quizzes found matching your filters...</div>
+                      <div className="col-span-full py-12 text-center opacity-40 text-[10px] font-bold uppercase tracking-widest">No quizzes found matching your search...</div>
                     )}
                   </div>
-                     </>
-                  )}
+                </>
+              )}
+            </>
+          )}
 
                   {/* IMMERSIVE FOLDER WORKSPACE (ADAPTIVE: MOBILE & DESKTOP) */}
                   {typeof document !== 'undefined' && createPortal(
                     <AnimatePresence>
-                      {selectedCategoryFilter !== 'ALL' && (
-                        <motion.div
-                          key="immersive-folder-workspace"
-                          initial={{ x: '100%', opacity: 0.95 }}
-                          animate={{ x: 0, opacity: 1 }}
-                          exit={{ x: '100%', opacity: 0.95 }}
-                          transition={{ type: 'spring', damping: 28, stiffness: 220 }}
-                          className={`fixed inset-0 z-[300] w-screen h-screen flex flex-col p-4 sm:p-6 lg:p-8 overflow-y-auto no-scrollbar ${
-                            isDarkMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'
-                          }`}
-                        >
-                        {(() => {
-                          const currentFolder = categories.find(c => c.id === selectedCategoryFilter);
-                          const folderQuizzes = library.filter(q => q.categoryId === selectedCategoryFilter);
-                          const subFolders = categories.filter(c => c.parentId === selectedCategoryFilter);
-                          const totalQuestions = folderQuizzes.reduce((acc, q) => acc + (q.questions?.length || 0), 0);
-                          const filteredFolderQuizzes = folderQuizzes.filter(q => {
-                            const matchesSubCat = selectedSubCategoryFilter === 'ALL' || q.subCategoryId === selectedSubCategoryFilter;
-                            const matchesSearch = !librarySearchQuery.trim() || q.title.toLowerCase().includes(librarySearchQuery.toLowerCase());
-                            return matchesSubCat && matchesSearch;
-                          });
-
-                          // Common Quiz Card Renderer for Mobile & Desktop
-                          const renderFolderQuizCard = (q: any, isDesktop: boolean = false) => {
-                            const catObj = categories.find(c => c.id === q.categoryId);
-                            const subCatObj = categories.find(c => c.id === q.subCategoryId);
-                            
-                            const rootCats = categories.filter(c => !c.parentId);
-                            const catIndex = rootCats.findIndex(c => c.id === q.categoryId);
-                            const tIndex = catIndex >= 0 ? catIndex : 0;
-                            const libThemes = [
-                              {
-                                bg: isDarkMode ? 'bg-violet-950/40 hover:bg-violet-900/60' : 'bg-gradient-to-br from-violet-50/80 to-fuchsia-50 border-violet-100',
-                                border: isDarkMode ? 'border-violet-900/50 hover:border-violet-700' : 'hover:border-violet-300',
-                              },
-                              {
-                                bg: isDarkMode ? 'bg-cyan-950/40 hover:bg-cyan-900/60' : 'bg-gradient-to-br from-cyan-50/80 to-teal-50 border-cyan-100',
-                                border: isDarkMode ? 'border-cyan-900/50 hover:border-cyan-700' : 'hover:border-cyan-300',
-                              },
-                              {
-                                bg: isDarkMode ? 'bg-rose-950/40 hover:bg-rose-900/60' : 'bg-gradient-to-br from-rose-50/80 to-pink-50 border-rose-100',
-                                border: isDarkMode ? 'border-rose-900/50 hover:border-rose-700' : 'hover:border-rose-300',
-                              },
-                              {
-                                bg: isDarkMode ? 'bg-amber-950/40 hover:bg-amber-900/60' : 'bg-gradient-to-br from-amber-50/80 to-orange-50 border-amber-100',
-                                border: isDarkMode ? 'border-amber-900/50 hover:border-amber-700' : 'hover:border-amber-300',
-                              },
-                              {
-                                bg: isDarkMode ? 'bg-emerald-950/40 hover:bg-emerald-900/60' : 'bg-gradient-to-br from-emerald-50/80 to-teal-50 border-emerald-100',
-                                border: isDarkMode ? 'border-emerald-900/50 hover:border-emerald-700' : 'hover:border-emerald-300',
-                              }
-                            ];
-                            const lTheme = libThemes[tIndex % libThemes.length];
-
-                            const isSelected = selectedQuizIds.includes(q.id);
-                            const fullLibraryIndex = library.findIndex(item => item.id === q.id);
-
-                            return (
-                              <div 
-                                key={q.id} 
-                                onClick={() => isBulkSelectMode && toggleSelectQuiz(q.id)}
-                                onTouchStart={() => handleQuizTouchStart(q.id)}
-                                onTouchEnd={() => handleQuizTouchEnd(q.id)}
-                                onTouchCancel={() => handleQuizTouchEnd(q.id)}
-                                onMouseDown={() => handleQuizTouchStart(q.id)}
-                                onMouseUp={() => handleQuizTouchEnd(q.id)}
-                                onMouseLeave={() => handleQuizTouchEnd(q.id)}
-                                className={`group border shadow-xs transition-all flex items-center ${
-                                  isDesktop 
-                                    ? 'p-3.5 rounded-2xl gap-3 hover:shadow-md hover:-translate-y-0.5' 
-                                    : 'p-2 rounded-xl gap-2 hover:shadow-sm hover:scale-[1.005]'
-                                } ${
-                                  isSelected
-                                    ? 'ring-2 ring-blue-500 bg-blue-50/90 dark:bg-blue-950/60 border-blue-400'
-                                    : `${lTheme.bg} ${lTheme.border}`
-                                } ${isBulkSelectMode ? 'cursor-pointer' : ''}`}
-                              >
-                                {isBulkSelectMode && (
-                                  <div className="shrink-0 pl-1" onClick={(e) => { e.stopPropagation(); toggleSelectQuiz(q.id); }}>
-                                    <div className={`rounded flex items-center justify-center border transition-all ${
-                                      isDesktop ? 'w-5 h-5' : 'w-4 h-4'
-                                    } ${isSelected ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'}`}>
-                                      {isSelected && <Check size={isDesktop ? 12 : 10} strokeWidth={3} />}
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* Position Reordering Up/Down Arrows */}
-                                <div className="flex flex-col items-center gap-0.5 shrink-0 bg-white/70 dark:bg-slate-900/70 p-0.5 rounded-lg border border-slate-200/50 dark:border-slate-800/50" onClick={e => e.stopPropagation()}>
-                                   <button 
-                                     disabled={fullLibraryIndex <= 0}
-                                     onClick={() => moveQuizPosition(q.id, 'UP')}
-                                     className="p-0.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded disabled:opacity-20 transition-all"
-                                     title="Move Up in Rank"
-                                   >
-                                     <ChevronUp size={isDesktop ? 13 : 11} />
-                                   </button>
-                                   <span className={`font-black text-slate-500 dark:text-slate-400 leading-none ${isDesktop ? 'text-[8.5px]' : 'text-[7.5px]'}`}>
-                                     #{fullLibraryIndex + 1}
-                                   </span>
-                                   <button 
-                                     disabled={fullLibraryIndex >= library.length - 1}
-                                     onClick={() => moveQuizPosition(q.id, 'DOWN')}
-                                     className="p-0.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded disabled:opacity-20 transition-all"
-                                     title="Move Down in Rank"
-                                   >
-                                     <ChevronDown size={isDesktop ? 13 : 11} />
-                                   </button>
-                                </div>
-
-                                <TopicImage 
-                                  title={q.title} 
-                                  customUrl={q.thumbnailUrl || catObj?.thumbnailUrl}
-                                  className={`shrink-0 object-cover border shadow-3xs ${
-                                    isDesktop ? 'w-11 h-11 rounded-xl' : 'w-8 h-8 rounded-lg'
-                                  } ${isDarkMode ? 'border-slate-800' : 'border-slate-150'}`}
-                                />
-                                
-                                <div className="flex-1 min-w-0">
-                                   {editingQuizId === q.id ? (
-                                     <div className="flex items-center gap-1 my-0.5" onClick={e => e.stopPropagation()}>
-                                       <input 
-                                         type="text" 
-                                         value={editingTitleText} 
-                                         onChange={e => setEditingTitleText(e.target.value)} 
-                                         className={`w-full px-2 py-0.5 text-[10px] font-bold border rounded outline-none focus:ring-1 focus:ring-blue-500 ${isDarkMode ? 'bg-slate-800 text-white border-slate-700' : 'bg-slate-50 text-slate-900 border-slate-200'}`}
-                                       />
-                                       <button onClick={(e) => saveRenameQuiz(q.id, e)} className="px-2 py-0.5 bg-blue-600 text-white rounded text-[8px] font-black uppercase tracking-wider shrink-0">Save</button>
-                                     </div>
-                                   ) : (
-                                     <div className="min-w-0">
-                                       <h4 className={`font-black text-slate-800 dark:text-slate-100 tracking-tight ${
-                                         isDesktop ? 'text-[12.5px] leading-snug line-clamp-2' : 'text-[11px] sm:text-[12px] leading-tight truncate'
-                                       }`}>
-                                         {q.title}
-                                       </h4>
-                                       <div className="flex items-center gap-1 mt-1 flex-wrap">
-                                          <span className={`font-black uppercase tracking-wider text-blue-500 ${isDesktop ? 'text-[8px]' : 'text-[7px]'}`}>
-                                            {q.questions.length} QUESTIONS
-                                          </span>
-                                          {catObj && (
-                                            <span className={`font-bold rounded border ${isDesktop ? 'text-[7.5px] px-1.5 py-0.5' : 'text-[6.5px] px-1 py-0.2'} ${isDarkMode ? 'bg-blue-950/60 text-blue-300 border-blue-900/50' : 'bg-blue-50 text-blue-600 border-blue-100'}`}>
-                                              {catObj.icon} {catObj.name}
-                                            </span>
-                                          )}
-                                          {subCatObj && (
-                                            <span className={`font-bold rounded border ${isDesktop ? 'text-[7.5px] px-1.5 py-0.5' : 'text-[6.5px] px-1 py-0.2'} ${isDarkMode ? 'bg-emerald-950/60 text-emerald-300 border-emerald-900/50' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`}>
-                                              {subCatObj.name}
-                                            </span>
-                                          )}
-                                       </div>
-                                     </div>
-                                   )}
-                                </div>
-
-                                <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
-                                  <button 
-                                    onClick={() => handleInitiateQuiz(q)}
-                                    className={`bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black uppercase tracking-widest hover:from-emerald-400 hover:to-teal-400 transition-all shadow-md shadow-emerald-500/30 active:scale-95 flex items-center gap-1 ${
-                                      isDesktop ? 'px-3.5 py-1.5 rounded-xl text-[10px]' : 'px-3 py-1 rounded-xl text-[9px]'
-                                    }`}>
-                                    <Play size={isDesktop ? 11 : 10} fill="currentColor" /> START
-                                  </button>
-                                  <div className="relative">
-                                    <button 
-                                      onClick={(e) => { e.stopPropagation(); setActiveMenuQuizId(activeMenuQuizId === q.id ? null : q.id); }}
-                                      className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-all"
-                                      title="More Options"
-                                    >
-                                      <MoreVertical size={isDesktop ? 14 : 12} />
-                                    </button>
-
-                                    {activeMenuQuizId === q.id && (
-                                      <div className="absolute right-0 top-full mt-1 w-44 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
-                                        <button 
-                                          onClick={(e) => { 
-                                            e.stopPropagation();
-                                            setActiveMenuQuizId(null); 
-                                            setTransferModalQuiz(q);
-                                            setTransferCatId(q.categoryId || '');
-                                            setTransferSubCatId(q.subCategoryId || '');
-                                          }}
-                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-1.5"
-                                        >
-                                          <FolderPlus size={11} /> Move to Folder / Subfolder
-                                        </button>
-                                        <button 
-                                          onClick={(e) => { 
-                                            e.stopPropagation();
-                                            setActiveMenuQuizId(null); 
-                                            setPositionTargetQuiz(q);
-                                            setPositionInputValue(fullLibraryIndex + 1);
-                                          }}
-                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 flex items-center gap-1.5"
-                                        >
-                                          <ArrowUpDown size={11} /> Change Position (Rank)
-                                        </button>
-                                        <button 
-                                          onClick={(e) => { 
-                                            e.stopPropagation();
-                                            setActiveMenuQuizId(null); 
-                                            setAuditTargetQuiz(q);
-                                            setShowAiAuditModal(true);
-                                          }}
-                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-1.5"
-                                        >
-                                          <ShieldCheck size={11} /> AI Audit & Fix Keys
-                                        </button>
-                                        <button 
-                                          onClick={(e) => { 
-                                            e.stopPropagation();
-                                            setActiveMenuQuizId(null); 
-                                            setTranslateTargetQuiz(q);
-                                            setShowAiTranslateModal(true);
-                                          }}
-                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-1.5"
-                                        >
-                                          <Languages size={11} /> AI Translate (भाषा बदलें)
-                                        </button>
-                                        <button 
-                                          onClick={(e) => { setActiveMenuQuizId(null); startRenameQuiz(q, e); }}
-                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
-                                        >
-                                          <Edit2 size={11} /> Rename
-                                        </button>
-                                        <div className="h-px bg-slate-100 dark:bg-slate-800 my-0.5 mx-1.5" />
-                                        <button 
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setActiveMenuQuizId(null); 
-                                            setQuizToDelete(q.id);
-                                          }} 
-                                          className="w-full text-left px-2.5 py-1.5 text-[9.5px] font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-1.5"
-                                        >
-                                          <Trash2 size={11} /> Delete Quiz
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          };
-
-                          const renderEmptyFolder = () => (
-                            <div className={`col-span-full p-8 text-center rounded-3xl border flex flex-col items-center justify-center gap-3 my-4 ${
-                              isDarkMode ? 'bg-slate-900/40 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-800 shadow-sm'
-                            }`}>
-                              <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-500/20 to-indigo-500/20 border border-blue-500/30 flex items-center justify-center text-3xl mb-1 shadow-inner">
-                                {currentFolder?.icon || '📁'}
-                              </div>
-                              <h4 className="text-sm font-black uppercase tracking-tight">This Folder is Empty</h4>
-                              <p className="text-xs text-slate-400 font-medium max-w-sm">
-                                No quizzes in "{currentFolder?.name || 'this folder'}" yet. Add existing quizzes from your Library or forge a new test.
-                              </p>
-                              <div className="flex items-center gap-2 mt-2 flex-wrap justify-center">
-                                <button
-                                  onClick={() => {
-                                    setSelectedQuizIdsToAdd([]);
-                                    setShowAddQuizzesToFolderModal(true);
-                                  }}
-                                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all active:scale-95 cursor-pointer"
-                                >
-                                  <FolderPlus size={14} /> Move Quizzes Here
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    const folderName = currentFolder?.name;
-                                    if (folderName) setQuizPrompt(`Practice questions for ${folderName}`);
-                                    navigateTo('AI_PROMPT', 'IDLE');
-                                  }}
-                                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all active:scale-95 cursor-pointer"
-                                >
-                                  <Sparkles size={14} /> Forge New Quiz
-                                </button>
-                              </div>
-                            </div>
-                          );
-
-                          return (
-                            <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto flex flex-col flex-1 min-h-0">
-                              {/* ================================================================= */}
-                              {/* MOBILE VIEW (< lg screens): Compact Single-Line Sticky Header    */}
-                              {/* ================================================================= */}
-                              <div className="block lg:hidden flex-col flex-1">
-                                {/* STICKY FOLDER HEADER CONTAINER */}
-                                <div className={`sticky top-0 z-30 -mx-4 sm:-mx-6 -mt-4 sm:-mt-6 px-4 sm:px-6 pt-3.5 pb-2.5 border-b shadow-xs backdrop-blur-md transition-colors ${
-                                  isDarkMode 
-                                    ? 'bg-slate-950/95 border-slate-800/80 shadow-slate-950/50' 
-                                    : 'bg-slate-50/95 border-slate-200/80 shadow-slate-200/50'
-                                }`}>
-                                  {/* Single Line Top Navigation & Actions Bar */}
-                                  <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar py-0.5 mb-2 flex-nowrap">
-                                    {/* Left: Back button & Breadcrumbs in one row */}
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <button
-                                        onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
-                                        className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all shrink-0 active:scale-95 ${
-                                          isDarkMode
-                                            ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800'
-                                            : 'bg-white border-slate-200 text-slate-600 hover:text-slate-800 hover:bg-slate-50 shadow-3xs'
-                                        }`}
-                                      >
-                                        ← Back
-                                      </button>
-
-                                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-400 shrink-0">
-                                        <span 
-                                          className="hover:underline cursor-pointer hidden sm:inline"
-                                          onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
-                                        >
-                                          Library /
-                                        </span>
-                                        <span className="text-slate-900 dark:text-white font-black truncate max-w-[120px] sm:max-w-[200px]">
-                                          {currentFolder?.name}
-                                        </span>
-                                        <span className="text-[8.5px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20 whitespace-nowrap">
-                                          Practice Folder
-                                        </span>
-                                        {selectedSubCategoryFilter !== 'ALL' && (
-                                          <>
-                                            <span>/</span>
-                                            <span className="text-blue-500 font-black truncate max-w-[100px]">
-                                              {categories.find(c => c.id === selectedSubCategoryFilter)?.name}
-                                            </span>
-                                          </>
-                                        )}
-                                      </div>
-                                    </div>
-
-                                    {/* Right: Actions Buttons on the exact same row */}
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      <button
-                                        onClick={() => {
-                                          setSelectedQuizIdsToAdd([]);
-                                          setShowAddQuizzesToFolderModal(true);
-                                        }}
-                                        className="px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1 shadow-sm transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
-                                      >
-                                        <FolderPlus size={12} /> + Add Quizzes
-                                      </button>
-
-                                      <button
-                                        onClick={() => {
-                                          setNewFolderParentId(selectedCategoryFilter);
-                                          setShowCreateFolderModal(true);
-                                        }}
-                                        className="px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1 shadow-xs transition-all active:scale-95 whitespace-nowrap shrink-0"
-                                      >
-                                        <Plus size={12} /> Subfolder
-                                      </button>
-
-                                      <button
-                                        onClick={() => {
-                                          if (currentFolder) {
-                                            setFolderToEdit(currentFolder);
-                                            setEditFolderName(currentFolder.name);
-                                            setEditFolderIcon(currentFolder.icon || '📁');
-                                          }
-                                        }}
-                                        className={`px-2 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border flex items-center gap-1 transition-all whitespace-nowrap shrink-0 ${
-                                          isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                        }`}
-                                      >
-                                        <Edit2 size={11} /> Rename
-                                      </button>
-
-                                      <button
-                                        onClick={() => {
-                                          if (currentFolder) {
-                                            setFolderToDelete(currentFolder);
-                                          }
-                                        }}
-                                        className={`px-2 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border flex items-center gap-1 transition-all text-red-500 hover:bg-red-500/10 whitespace-nowrap shrink-0 ${
-                                          isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
-                                        }`}
-                                      >
-                                        <Trash2 size={11} /> Delete
-                                      </button>
-
-                                      <button
-                                        onClick={() => {
-                                          setIsBulkSelectMode(!isBulkSelectMode);
-                                          if (isBulkSelectMode) setSelectedQuizIds([]);
-                                        }}
-                                        className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1 border transition-all whitespace-nowrap shrink-0 ${
-                                          isBulkSelectMode
-                                            ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
-                                            : isDarkMode
-                                              ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
-                                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                        }`}
-                                      >
-                                        <CheckSquare size={12} />
-                                        {isBulkSelectMode ? 'Exit Select' : 'Select'}
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  {/* Mobile Bulk Action Bar */}
-                                  {isBulkSelectMode && (
-                                    <div className="p-2 mb-2 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white flex items-center justify-between shadow-lg animate-in slide-in-from-top-2 duration-200 flex-wrap gap-2">
-                                      <div className="flex items-center gap-2">
-                                        <span className="text-xs font-black uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-lg">
-                                          {selectedQuizIds.length} Selected
-                                        </span>
-                                        <button
-                                          onClick={() => {
-                                            if (selectedQuizIds.length === folderQuizzes.length) {
-                                              setSelectedQuizIds([]);
-                                            } else {
-                                              setSelectedQuizIds(folderQuizzes.map(q => q.id));
-                                            }
-                                          }}
-                                          className="text-[9.5px] font-bold underline hover:opacity-80 px-1"
-                                        >
-                                          {selectedQuizIds.length === folderQuizzes.length ? 'Deselect All' : 'Select All'}
-                                        </button>
-                                      </div>
-                                      <div className="flex items-center gap-1.5">
-                                        <button
-                                          disabled={selectedQuizIds.length === 0}
-                                          onClick={() => setShowBulkMoveModal(true)}
-                                          className="px-2.5 py-1 rounded-xl bg-white text-blue-600 hover:bg-blue-50 font-black text-[9px] uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1 shadow-sm"
-                                        >
-                                          <FolderPlus size={11} /> Move
-                                        </button>
-                                        <button
-                                          disabled={selectedQuizIds.length === 0}
-                                          onClick={handleBulkDeleteQuizzes}
-                                          className="px-2.5 py-1 rounded-xl bg-red-500 hover:bg-red-600 text-white font-black text-[9px] uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1 shadow-sm"
-                                        >
-                                          <Trash2 size={11} /> Delete
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {/* Mobile Folder Hero & In-Folder Search */}
-                                  <div className={`p-3 rounded-2xl border shadow-xs transition-all relative overflow-hidden backdrop-blur-md ${
-                                    isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/95 border-slate-200/90 shadow-3xs'
-                                  }`}>
-                                    <div className="absolute -right-3 -bottom-3 text-7xl opacity-10 pointer-events-none select-none">
-                                      {currentFolder?.icon || '📁'}
-                                    </div>
-                                    <div className="flex items-center gap-3 relative z-10">
-                                      <div className="w-10 h-10 rounded-2xl flex items-center justify-center text-2xl bg-white/50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700/60 shadow-inner shrink-0">
-                                        {currentFolder?.icon || '📁'}
-                                      </div>
-                                      <div className="min-w-0 flex-1">
-                                        <h1 className="text-base font-black tracking-tight uppercase truncate">{currentFolder?.name}</h1>
-                                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                                          <span className="text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-blue-500/10 text-blue-500">
-                                            {folderQuizzes.length} Tests
-                                          </span>
-                                          <span className="text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-500">
-                                            {totalQuestions} Questions
-                                          </span>
-                                        </div>
-                                      </div>
-                                    </div>
-                                    <div className="relative w-full mt-2.5 z-10">
-                                      <input
-                                        type="text"
-                                        value={librarySearchQuery}
-                                        onChange={(e) => setLibrarySearchQuery(e.target.value)}
-                                        placeholder={`Search in "${currentFolder?.name}"...`}
-                                        className={`w-full pl-8 pr-7 py-1.5 rounded-xl text-[11px] font-bold outline-none border transition-all ${
-                                          isDarkMode 
-                                            ? 'bg-slate-950/70 border-slate-800 text-white placeholder-slate-500 focus:border-blue-500' 
-                                            : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500'
-                                        }`}
-                                      />
-                                      <div className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
-                                        <Search size={12} />
-                                      </div>
-                                      {librarySearchQuery && (
-                                        <button
-                                          onClick={() => setLibrarySearchQuery('')}
-                                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                                        >
-                                          <X size={10} />
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {/* Mobile Subfolders Navigation Bar */}
-                                  {subFolders.length > 0 && (
-                                    <div className="mt-2 shrink-0">
-                                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                                        <button 
-                                          onClick={() => setSelectedSubCategoryFilter('ALL')} 
-                                          className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all whitespace-nowrap ${selectedSubCategoryFilter === 'ALL' ? 'bg-blue-600 text-white shadow-xs' : isDarkMode ? 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
-                                        >
-                                          All ({folderQuizzes.length})
-                                        </button>
-                                        {subFolders.map(sub => {
-                                          const subCount = library.filter(q => q.subCategoryId === sub.id).length;
-                                          return (
-                                            <button 
-                                              key={sub.id}
-                                              onClick={() => setSelectedSubCategoryFilter(sub.id)} 
-                                              className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all whitespace-nowrap flex items-center gap-1 shrink-0 ${selectedSubCategoryFilter === sub.id ? 'bg-blue-600 text-white shadow-xs' : isDarkMode ? 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
-                                            >
-                                              <span>{sub.icon || '📁'}</span>
-                                              <span>{sub.name}</span>
-                                              <span className="opacity-60 text-[8px]">({subCount})</span>
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-
-                                {/* Mobile Quizzes List */}
-                                <div className="flex-1 min-h-0 pt-3 animate-in fade-in duration-300">
-                                  <div className="flex items-center justify-between mb-2">
-                                    <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                                      Quizzes In Folder ({filteredFolderQuizzes.length})
-                                    </h4>
-                                    <span className="text-[9px] font-bold text-slate-400">
-                                      Touch & hold or use ↑↓ rank
-                                    </span>
-                                  </div>
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-8">
-                                    {filteredFolderQuizzes.map(q => renderFolderQuizCard(q, false))}
-                                    {filteredFolderQuizzes.length === 0 && renderEmptyFolder()}
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* ================================================================= */}
-                              {/* DESKTOP VIEW (>= lg screens): Spacious 2-Column Desktop UI        */}
-                              {/* ================================================================= */}
-                              <div className="hidden lg:flex flex-col flex-1 gap-5">
-                                {/* Desktop Top Navigation Bar */}
-                                <div className={`px-6 py-4 rounded-3xl border shadow-xs backdrop-blur-md flex items-center justify-between gap-4 ${
-                                  isDarkMode ? 'bg-slate-900/80 border-slate-800 shadow-slate-950/40' : 'bg-white/90 border-slate-200 shadow-3xs'
-                                }`}>
-                                  {/* Left: Back button & Breadcrumbs & Practice Tag */}
-                                  <div className="flex items-center gap-3">
-                                    <button
-                                      onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
-                                      className={`px-3.5 py-2 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 border transition-all active:scale-95 shadow-xs cursor-pointer ${
-                                        isDarkMode
-                                          ? 'bg-slate-800 border-slate-700 text-slate-200 hover:text-white hover:bg-slate-700'
-                                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:text-slate-900 hover:bg-white'
-                                      }`}
-                                    >
-                                      ← Back to Library
-                                    </button>
-
-                                    <div className="flex items-center gap-2 text-sm font-bold text-slate-400">
-                                      <span 
-                                        className="hover:underline cursor-pointer"
-                                        onClick={() => { setSelectedCategoryFilter('ALL'); setSelectedSubCategoryFilter('ALL'); }}
-                                      >
-                                        Library
-                                      </span>
-                                      <span>/</span>
-                                      <span className="text-slate-900 dark:text-white font-black flex items-center gap-1.5">
-                                        <span className="text-base">{currentFolder?.icon || '📁'}</span>
-                                        {currentFolder?.name}
-                                      </span>
-                                      {selectedSubCategoryFilter !== 'ALL' && (
-                                        <>
-                                          <span>/</span>
-                                          <span className="text-blue-500 font-black">
-                                            {categories.find(c => c.id === selectedSubCategoryFilter)?.name}
-                                          </span>
-                                        </>
-                                      )}
-                                      <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-                                        Practice Folder
-                                      </span>
-                                    </div>
-                                  </div>
-
-                                  {/* Right: Desktop Action Buttons */}
-                                  <div className="flex items-center gap-2">
-                                    <button
-                                      onClick={() => {
-                                        setSelectedQuizIdsToAdd([]);
-                                        setShowAddQuizzesToFolderModal(true);
-                                      }}
-                                      className="px-3.5 py-2 rounded-2xl text-xs font-black uppercase tracking-wider bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 shadow-sm transition-all active:scale-95 cursor-pointer"
-                                    >
-                                      <FolderPlus size={14} /> + Add Quizzes
-                                    </button>
-
-                                    <button
-                                      onClick={() => {
-                                        setNewFolderParentId(selectedCategoryFilter);
-                                        setShowCreateFolderModal(true);
-                                      }}
-                                      className="px-3.5 py-2 rounded-2xl text-xs font-black uppercase tracking-wider bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition-all active:scale-95 cursor-pointer"
-                                    >
-                                      <Plus size={14} /> New Subfolder
-                                    </button>
-
-                                    <button
-                                      onClick={() => {
-                                        if (currentFolder) {
-                                          setFolderToEdit(currentFolder);
-                                          setEditFolderName(currentFolder.name);
-                                          setEditFolderIcon(currentFolder.icon || '📁');
-                                        }
-                                      }}
-                                      className={`px-3 py-2 rounded-2xl text-xs font-black uppercase tracking-wider border flex items-center gap-1.5 transition-all cursor-pointer ${
-                                        isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-200 hover:text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                      }`}
-                                    >
-                                      <Edit2 size={13} /> Rename
-                                    </button>
-
-                                    <button
-                                      onClick={() => {
-                                        if (currentFolder) {
-                                          setFolderToDelete(currentFolder);
-                                        }
-                                      }}
-                                      className={`px-3 py-2 rounded-2xl text-xs font-black uppercase tracking-wider border flex items-center gap-1.5 transition-all text-red-500 hover:bg-red-500/10 cursor-pointer ${
-                                        isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'
-                                      }`}
-                                    >
-                                      <Trash2 size={13} /> Delete
-                                    </button>
-
-                                    <button
-                                      onClick={() => {
-                                        setIsBulkSelectMode(!isBulkSelectMode);
-                                        if (isBulkSelectMode) setSelectedQuizIds([]);
-                                      }}
-                                      className={`px-3.5 py-2 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all cursor-pointer ${
-                                        isBulkSelectMode
-                                          ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
-                                          : isDarkMode
-                                            ? 'bg-slate-800 border-slate-700 text-slate-200 hover:text-white'
-                                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                      }`}
-                                    >
-                                      <CheckSquare size={14} />
-                                      {isBulkSelectMode ? 'Exit Selection' : 'Multi-Select'}
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Desktop Bulk Actions Banner */}
-                                {isBulkSelectMode && (
-                                  <div className="p-3.5 rounded-3xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 text-white flex items-center justify-between shadow-xl animate-in slide-in-from-top-2 duration-200">
-                                    <div className="flex items-center gap-3">
-                                      <span className="text-xs font-black uppercase tracking-wider bg-white/20 px-3 py-1 rounded-xl">
-                                        {selectedQuizIds.length} Quizzes Selected
-                                      </span>
-                                      <button
-                                        onClick={() => {
-                                          if (selectedQuizIds.length === folderQuizzes.length) {
-                                            setSelectedQuizIds([]);
-                                          } else {
-                                            setSelectedQuizIds(folderQuizzes.map(q => q.id));
-                                          }
-                                        }}
-                                        className="text-xs font-bold underline hover:opacity-80 cursor-pointer"
-                                      >
-                                        {selectedQuizIds.length === folderQuizzes.length ? 'Deselect All' : 'Select All in This Folder'}
-                                      </button>
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                      <button
-                                        disabled={selectedQuizIds.length === 0}
-                                        onClick={() => setShowBulkMoveModal(true)}
-                                        className="px-4 py-2 rounded-xl bg-white text-blue-600 hover:bg-blue-50 font-black text-xs uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
-                                      >
-                                        <FolderPlus size={14} /> Move to Another Folder
-                                      </button>
-                                      <button
-                                        disabled={selectedQuizIds.length === 0}
-                                        onClick={handleBulkDeleteQuizzes}
-                                        className="px-4 py-2 rounded-xl bg-red-500 hover:bg-red-600 text-white font-black text-xs uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
-                                      >
-                                        <Trash2 size={14} /> Delete Selected ({selectedQuizIds.length})
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* Desktop Split 2-Column Workspace */}
-                                <div className="flex flex-row gap-6 items-start flex-1 min-h-0">
-                                  {/* Left Column: Folder Command Center (w-80) */}
-                                  <div className="w-80 shrink-0 sticky top-4 flex flex-col gap-4">
-                                    {/* Folder Identity Card */}
-                                    <div className={`p-5 rounded-3xl border shadow-sm relative overflow-hidden backdrop-blur-md ${
-                                      isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/95 border-slate-200 shadow-3xs'
-                                    }`}>
-                                      {/* Watermark icon */}
-                                      <div className="absolute -right-3 -bottom-3 text-8xl opacity-10 pointer-events-none select-none">
-                                        {currentFolder?.icon || '📁'}
-                                      </div>
-
-                                      <div className="relative z-10 flex flex-col">
-                                        {/* Large Glass Icon Badge */}
-                                        <div className="w-14 h-14 rounded-2xl flex items-center justify-center text-3xl bg-white/60 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60 shadow-inner shrink-0 mb-3">
-                                          {currentFolder?.icon || '📁'}
-                                        </div>
-
-                                        <h2 className="text-xl font-black tracking-tight uppercase truncate">
-                                          {currentFolder?.name}
-                                        </h2>
-                                        <p className="text-xs text-slate-400 font-medium mt-0.5">
-                                          Interactive Practice Workspace
-                                        </p>
-
-                                        {/* 3-Metric Bento Grid */}
-                                        <div className="grid grid-cols-3 gap-2 mt-4">
-                                          <div className={`p-2.5 rounded-2xl border text-center ${
-                                            isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                                          }`}>
-                                            <span className="text-base font-black text-blue-500 block leading-tight">{folderQuizzes.length}</span>
-                                            <span className="text-[9px] font-black uppercase text-slate-400 tracking-wider">Tests</span>
-                                          </div>
-                                          <div className={`p-2.5 rounded-2xl border text-center ${
-                                            isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                                          }`}>
-                                            <span className="text-base font-black text-emerald-500 block leading-tight">{totalQuestions}</span>
-                                            <span className="text-[9px] font-black uppercase text-slate-400 tracking-wider">Questions</span>
-                                          </div>
-                                          <div className={`p-2.5 rounded-2xl border text-center ${
-                                            isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                                          }`}>
-                                            <span className="text-base font-black text-purple-500 block leading-tight">{subFolders.length}</span>
-                                            <span className="text-[9px] font-black uppercase text-slate-400 tracking-wider">Subfolders</span>
-                                          </div>
-                                        </div>
-
-                                        {/* In-Folder Search Bar */}
-                                        <div className="relative w-full mt-4">
-                                          <input
-                                            type="text"
-                                            value={librarySearchQuery}
-                                            onChange={(e) => setLibrarySearchQuery(e.target.value)}
-                                            placeholder={`Search tests in folder...`}
-                                            className={`w-full pl-9 pr-8 py-2 rounded-2xl text-xs font-bold outline-none border transition-all ${
-                                              isDarkMode 
-                                                ? 'bg-slate-950/80 border-slate-800 text-white placeholder-slate-500 focus:border-blue-500' 
-                                                : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500'
-                                            }`}
-                                          />
-                                          <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
-                                            <Search size={13} />
-                                          </div>
-                                          {librarySearchQuery && (
-                                            <button
-                                              onClick={() => setLibrarySearchQuery('')}
-                                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                                            >
-                                              <X size={11} />
-                                            </button>
-                                          )}
-                                        </div>
-                                      </div>
-                                    </div>
-
-                                    {/* Subfolders Explorer Card */}
-                                    <div className={`p-4 rounded-3xl border shadow-sm backdrop-blur-md ${
-                                      isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/95 border-slate-200 shadow-3xs'
-                                    }`}>
-                                      <div className="flex items-center justify-between mb-3 px-1">
-                                        <h3 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                                          <Folder size={13} className="text-blue-500" /> Subfolders ({subFolders.length})
-                                        </h3>
-                                        <button
-                                          onClick={() => {
-                                            setNewFolderParentId(selectedCategoryFilter);
-                                            setShowCreateFolderModal(true);
-                                          }}
-                                          className="text-[10px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
-                                        >
-                                          <Plus size={11} /> New
-                                        </button>
-                                      </div>
-
-                                      <div className="space-y-1.5">
-                                        <button
-                                          onClick={() => setSelectedSubCategoryFilter('ALL')}
-                                          className={`w-full px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-between ${
-                                            selectedSubCategoryFilter === 'ALL'
-                                              ? 'bg-blue-600 text-white shadow-xs'
-                                              : isDarkMode
-                                                ? 'bg-slate-950/50 hover:bg-slate-800 text-slate-300'
-                                                : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
-                                          }`}
-                                        >
-                                          <span className="flex items-center gap-2">
-                                            <span>📁</span> All Tests in Folder
-                                          </span>
-                                          <span className="text-[10px] font-black opacity-70">
-                                            ({folderQuizzes.length})
-                                          </span>
-                                        </button>
-
-                                        {subFolders.map(sub => {
-                                          const subCount = library.filter(q => q.subCategoryId === sub.id).length;
-                                          return (
-                                            <button
-                                              key={sub.id}
-                                              onClick={() => setSelectedSubCategoryFilter(sub.id)}
-                                              className={`w-full px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-between ${
-                                                selectedSubCategoryFilter === sub.id
-                                                  ? 'bg-blue-600 text-white shadow-xs'
-                                                  : isDarkMode
-                                                    ? 'bg-slate-950/50 hover:bg-slate-800 text-slate-300'
-                                                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
-                                              }`}
-                                            >
-                                              <span className="flex items-center gap-2 truncate">
-                                                <span>{sub.icon || '📁'}</span>
-                                                <span className="truncate">{sub.name}</span>
-                                              </span>
-                                              <span className="text-[10px] font-black opacity-70 shrink-0">
-                                                ({subCount})
-                                              </span>
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* Right Column: Quizzes Master Workspace (flex-1) */}
-                                  <div className="flex-1 min-w-0 flex flex-col">
-                                    <div className={`p-4 rounded-3xl border mb-3 flex items-center justify-between gap-4 ${
-                                      isDarkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-white/80 border-slate-200 shadow-3xs'
-                                    }`}>
-                                      <div>
-                                        <h3 className="text-sm font-black uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                                          <span>Quizzes in {selectedSubCategoryFilter !== 'ALL' ? categories.find(c => c.id === selectedSubCategoryFilter)?.name : currentFolder?.name}</span>
-                                          <span className="text-xs font-black px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400">
-                                            {filteredFolderQuizzes.length}
-                                          </span>
-                                        </h3>
-                                        <p className="text-[11px] text-slate-400 font-medium mt-0.5">
-                                          Use ↑↓ buttons to change rank • Click any quiz to select when bulk mode is active
-                                        </p>
-                                      </div>
-                                      <span className="text-xs font-bold text-slate-400 shrink-0">
-                                        Showing {filteredFolderQuizzes.length} of {folderQuizzes.length} tests
-                                      </span>
-                                    </div>
-
-                                    {/* Desktop Quizzes Grid */}
-                                    <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3 pb-12">
-                                      {filteredFolderQuizzes.map(q => renderFolderQuizCard(q, true))}
-                                      {filteredFolderQuizzes.length === 0 && renderEmptyFolder()}
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>,
-                  document.body
-                )}
-               </div>
+                      {renderImmersiveFolderWorkspace()}
+                    </AnimatePresence>,
+                    document.body
+                  )}
+                </div>
             )}
 
             {tab === 'SAVED' && (
                <div className="animate-in slide-in-from-bottom-4 pt-2">
-                  <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center justify-between gap-2 mb-4">
                     <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-400">Mastery Pins</h3>
-                    {bookmarks.length > 0 && <button onClick={startBookmarkPractice} className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl font-bold text-[8.5px] uppercase tracking-widest flex items-center gap-1 shadow-sm active:scale-95 transition-all"><Play size={11} fill="currentColor" /> Practice Session ({bookmarks.length})</button>}
+                    {bookmarks.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <button 
+                          onClick={() => {
+                            setFlashcardDeck(bookmarks.filter(b => b && b.question).map(b => b.question));
+                            setFlashcardTitle("Saved Questions Vault");
+                            setFlashcardSubtitle(`${bookmarks.length} Bookmarked Questions`);
+                            setShowFlashcardModal(true);
+                          }} 
+                          className="px-3 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl font-bold text-[8.5px] uppercase tracking-widest flex items-center gap-1.5 shadow-sm active:scale-95 transition-all"
+                          title="Revise saved questions with interactive flip flashcards"
+                        >
+                          <Layers size={11} className="text-amber-300" /> Flashcards ({bookmarks.length})
+                        </button>
+                        <button onClick={startBookmarkPractice} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-[8.5px] uppercase tracking-widest flex items-center gap-1 shadow-sm active:scale-95 transition-all"><Play size={11} fill="currentColor" /> Practice Session ({bookmarks.length})</button>
+                      </div>
+                    )}
                   </div>
                   <div className="space-y-2.5">
                     {bookmarks.filter(b => b && b.question).map((b, i) => (
-                      <div key={i} className={`p-3 sm:p-4 rounded-xl border ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-2xs'}`}>
+                      <div key={i} className={`p-3 sm:p-4 rounded-xl border ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-xs'}`}>
                          <div className="flex items-start justify-between gap-2 mb-2">
                            <h4 className="text-xs font-bold leading-snug">{b.question.question}</h4>
                            <button
@@ -5073,22 +5516,12 @@ const App: React.FC = () => {
             onStart={(config) => {
               setQuizConfig(config);
               let finalQuiz = pendingQuizToStart;
-              if (config.shuffleQuestions && finalQuiz.questions.length > 0) {
-                const shuffledQuestions = finalQuiz.questions.map(q => {
-                  const options = [...q.options];
-                  const correctOptionText = options[q.correctAnswerIndex];
-                  
-                  // Shuffle options using Fisher-Yates
-                  for (let i = options.length - 1; i > 0; i--) {
-                    const j = Math.floor(Math.random() * (i + 1));
-                    [options[i], options[j]] = [options[j], options[i]];
-                  }
-                  
-                  const newCorrectIndex = options.indexOf(correctOptionText);
-                  return { ...q, options, correctAnswerIndex: newCorrectIndex };
-                });
+              const rawQuestions = Array.isArray(finalQuiz.questions) ? finalQuiz.questions.filter(Boolean) : [];
+              if (config.shuffleQuestions && rawQuestions.length > 0) {
+                // Robustly randomize options while synchronizing options, optionsHindi, optionsEnglish, and mapping correctAnswerIndex
+                const shuffledQuestions = rawQuestions.map(q => randomizeQuestionOptions(q));
 
-                // Shuffle questions order
+                // Shuffle questions order using Fisher-Yates
                 for (let i = shuffledQuestions.length - 1; i > 0; i--) {
                   const j = Math.floor(Math.random() * (i + 1));
                   [shuffledQuestions[i], shuffledQuestions[j]] = [shuffledQuestions[j], shuffledQuestions[i]];
@@ -5097,15 +5530,20 @@ const App: React.FC = () => {
                 finalQuiz = { ...finalQuiz, questions: shuffledQuestions };
               }
               const seenIds = new Set<string>();
-              const sanitizedQuestions = finalQuiz.questions.map(q => {
-                let id = q.id;
+              const safeList = (finalQuiz.questions || rawQuestions).map((q, idx) => {
+                let id = q?.id;
                 if (!id || seenIds.has(id)) {
-                  id = crypto.randomUUID();
+                  id = `q_${Date.now()}_${idx}_${crypto.randomUUID().slice(0, 8)}`;
                 }
                 seenIds.add(id);
-                return { ...q, id };
+                return { 
+                  ...q, 
+                  id,
+                  options: Array.isArray(q.options) ? q.options : ['A', 'B', 'C', 'D'],
+                  correctAnswerIndex: typeof q.correctAnswerIndex === 'number' ? q.correctAnswerIndex : 0
+                };
               });
-              setQuiz({ ...finalQuiz, questions: sanitizedQuestions });
+              setQuiz({ ...finalQuiz, id: finalQuiz.id || crypto.randomUUID(), questions: safeList });
               setPendingQuizToStart(null);
               setAppState('QUIZ_IN_PROGRESS');
             }}
@@ -5122,75 +5560,107 @@ const App: React.FC = () => {
         )}
 
         {appState === 'QUIZ_IN_PROGRESS' && quiz && (
-          <Quiz 
-            quiz={quiz}
-            quizConfig={quizConfig}
-            onFinish={handleFinishQuiz} 
-            onAbort={handleAbortQuiz} 
-            onSaveAndExit={handleSaveAndExit}
-            onSaveQuestion={handleBookmark}
-            onUpdateQuiz={handleUpdateQuiz}
-            onFetchNext={quiz.isInfinite ? handleFetchNextQuestion : undefined} 
-            savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))} 
-            timePerQuestion={quizConfig.timePerQuestion}
-            initialQuestionIndex={pausedQuizState?.index || 0}
-            initialAnswers={pausedQuizState?.answers || []}
-            initialTimer={pausedQuizState?.timer || 0}
-            userName={user?.displayName || user?.email?.split('@')[0] || 'Rohit'}
-          />
+          <div id="active-quiz-container" className="allow-select w-full">
+            <Quiz 
+              quiz={quiz}
+              quizConfig={quizConfig}
+              isAdmin={isAdmin}
+              onEditQuestion={(qIdx, qObj) => {
+                setAdminQuestionToEdit({
+                  question: qObj,
+                  index: qIdx,
+                  quizId: quiz.id,
+                  quizTitle: quiz.title
+                });
+              }}
+              onFinish={handleFinishQuiz} 
+              onAbort={handleAbortQuiz} 
+              onSaveAndExit={handleSaveAndExit}
+              onSaveQuestion={handleBookmark}
+              onUpdateQuiz={handleUpdateQuiz}
+              onFetchNext={quiz.isInfinite ? handleFetchNextQuestion : undefined} 
+              savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))} 
+              timePerQuestion={quizConfig.timePerQuestion}
+              initialQuestionIndex={Math.min(pausedQuizState?.index || 0, Math.max(0, (quiz.questions?.length || 1) - 1))}
+              initialAnswers={pausedQuizState?.answers || []}
+              initialTimer={pausedQuizState?.timer || 0}
+              userName={user?.displayName || user?.email?.split('@')[0] || 'Rohit'}
+            />
+          </div>
         )}
 
         {appState === 'RESULTS' && results && quiz && (
-          showDetailedSolutions ? (
-            <TestSolutionsPage
-              quiz={quiz}
-              results={results}
-              score={calculateScoreData()}
-              isDarkMode={isDarkMode}
-              onBack={() => setShowDetailedSolutions(false)}
-              onRetake={() => {
-                setShowDetailedSolutions(false);
-                handleInitiateQuiz(quiz);
-              }}
-              onBookmark={handleBookmark}
-              savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))}
-              onExplain={(q, selectedIdx) => {
-                setExplainModalQuestion(q);
-                setExplainModalUserSelected(selectedIdx);
-                setShowAiExplainModal(true);
-              }}
-            />
-          ) : (
-            <TestSummary
-              quiz={quiz}
-              quizConfig={quizConfig}
-              results={results}
-              score={calculateScoreData()}
-              isDarkMode={isDarkMode}
-              onRestart={restart}
-              onRetake={() => handleInitiateQuiz(quiz)}
-              onRetakeIncorrect={(incorrectQs) => {
-                const retryQuiz: QuizType = {
-                  ...quiz,
-                  id: 'retry-' + Date.now(),
-                  title: `Retry Weak Spots: ${quiz.title}`,
-                  questions: incorrectQs
-                };
-                handleInitiateQuiz(retryQuiz);
-              }}
-              onBookmark={handleBookmark}
-              savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))}
-              onExplain={(q, selectedIdx) => {
-                setExplainModalQuestion(q);
-                setExplainModalUserSelected(selectedIdx);
-                setShowAiExplainModal(true);
-              }}
-            />
-          )
+          <div id="active-quiz-container" className="allow-select w-full">
+            {showDetailedSolutions ? (
+              <TestSolutionsPage
+                quiz={quiz}
+                results={results}
+                score={calculateScoreData()}
+                isDarkMode={isDarkMode}
+                isAdmin={isAdmin}
+                onEditQuestion={(qIdx, qObj) => {
+                  setAdminQuestionToEdit({
+                    question: qObj,
+                    index: qIdx,
+                    quizId: quiz.id,
+                    quizTitle: quiz.title
+                  });
+                }}
+                onBack={() => setShowDetailedSolutions(false)}
+                onRetake={() => {
+                  setShowDetailedSolutions(false);
+                  handleInitiateQuiz(quiz);
+                }}
+                onBookmark={handleBookmark}
+                savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))}
+                onExplain={(q, selectedIdx) => {
+                  setExplainModalQuestion(q);
+                  setExplainModalUserSelected(selectedIdx);
+                  setShowAiExplainModal(true);
+                }}
+              />
+            ) : (
+              <TestSummary
+                quiz={quiz}
+                quizConfig={quizConfig}
+                results={results}
+                score={calculateScoreData()}
+                isDarkMode={isDarkMode}
+                onRestart={restart}
+                onRetake={() => handleInitiateQuiz(quiz)}
+                onRetakeIncorrect={(incorrectQs) => handleGenerateWeaknessQuiz(incorrectQs)}
+                onBookmark={handleBookmark}
+                savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))}
+                onExplain={(q, selectedIdx) => {
+                  setExplainModalQuestion(q);
+                  setExplainModalUserSelected(selectedIdx);
+                  setShowAiExplainModal(true);
+                }}
+              />
+            )}
+          </div>
         )}
 
         {tab === 'LEADERBOARD' && appState === 'IDLE' && (
           <Leaderboard />
+        )}
+
+        {tab === 'ACHIEVEMENTS' && appState === 'IDLE' && (
+          <AchievementsDashboard
+            isDarkMode={isDarkMode}
+            onNavigateToQuiz={() => navigateTo('LIBRARY')}
+            onNavigateToFlashcards={() => {
+              const cardQuestions = bookmarks.filter(b => b && b.question).map(b => b.question);
+              if (cardQuestions.length > 0) {
+                setFlashcardDeck(cardQuestions);
+                setFlashcardTitle("Saved Questions Vault");
+                setFlashcardSubtitle(`${cardQuestions.length} Flashcards`);
+                setShowFlashcardModal(true);
+              } else {
+                navigateTo('LIBRARY');
+              }
+            }}
+          />
         )}
 
         {tab === 'SETTINGS' && appState === 'IDLE' && (
@@ -5209,7 +5679,7 @@ const App: React.FC = () => {
               isDarkMode={isDarkMode} 
             />
 
-            <div className={`p-8 rounded-[3rem] border shadow-2xl ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'}`}>
+            <div className={`p-6 sm:p-8 rounded-2xl border shadow-sm ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
                <div className="space-y-6">
                   <div>
                      <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center gap-2">
@@ -5525,37 +5995,47 @@ const App: React.FC = () => {
                 setCategories(updatedCats);
                 localStorage.setItem('qf_categories', JSON.stringify(updatedCats));
               }}
+              onQuizzesUpdated={(updatedQuizzes) => {
+                setLibrary(updatedQuizzes);
+                phoneStorageService.saveItem('qf_lib_v4', updatedQuizzes);
+                localStorage.setItem('qf_lib_v4', JSON.stringify(updatedQuizzes));
+              }}
             />
           </div>
         )}
       </main>
 
-      {/* JSON FORMAT MODAL */}
-      {showJsonInfo && (
-        <div className="fixed inset-0 z-[200] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-6 animate-in fade-in duration-300">
-           <div className="bg-white dark:bg-slate-900 w-full max-w-2xl p-8 rounded-[3rem] shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-300">
-              <button onClick={() => setShowJsonInfo(false)} className="absolute top-6 right-6 text-slate-400 hover:text-red-500 p-2"><X size={24} /></button>
-              <h4 className="text-xl font-black mb-2 text-slate-900 dark:text-white uppercase italic">Zero-API JSON Format</h4>
-              <p className="text-slate-400 text-[10px] font-black uppercase tracking-widest mb-6">Upload or Paste this format to load instantly.</p>
-              
-              <div className="bg-slate-950 p-6 rounded-[2rem] font-mono text-xs text-blue-400 overflow-x-auto border-2 border-slate-800 custom-scrollbar">
-                 <pre className="whitespace-pre-wrap">{jsonTemplate}</pre>
-              </div>
+      {/* ZERO-API JSON FORMAT GUIDE MODAL */}
+      <JsonGuideModal
+        isOpen={showJsonInfo}
+        onClose={() => setShowJsonInfo(false)}
+        jsonTemplate={jsonTemplate}
+        onUseTemplate={(template) => {
+          setPastedText(template);
+          setShowPasteArea(true);
+          setShowJsonInfo(false);
+          setSuccessMessage("✓ Sample JSON loaded into Quiz Maker!");
+          setTimeout(() => setSuccessMessage(null), 3000);
+        }}
+        isDarkMode={isDarkMode}
+      />
 
-              <div className="mt-8 p-6 bg-blue-50 dark:bg-blue-900/20 rounded-3xl border border-blue-100 dark:border-blue-900/30 flex gap-4">
-                 <div className="shrink-0 p-3 bg-blue-600 text-white rounded-2xl h-fit"><Info size={16} /></div>
-                 <div className="text-[11px] text-slate-600 dark:text-slate-400 font-medium leading-relaxed">
-                    <span className="text-blue-600 font-bold block mb-1">How it works:</span>
-                    If you paste content that matches this JSON structure, the app will <span className="text-blue-600 font-bold underline">automatically skip the AI API</span> and load your questions directly. Perfect for custom quizzes.
-                 </div>
-              </div>
-           </div>
-        </div>
-      )}
+      {/* UNIFIED AUTH / LOGIN MODAL */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        currentUser={user}
+        isAdmin={isAdmin}
+        onLoginWithId={loginWithId}
+        onGoogleLogin={login}
+        onGuestLogin={loginAsGuest}
+        onLogout={logout}
+        isDarkMode={isDarkMode}
+      />
 
       {/* TRANSFER CATEGORY MODAL */}
       {transferModalQuiz && (
-        <div className="fixed inset-0 z-[200] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-6 animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[1000] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-6 animate-in fade-in duration-300">
            <div className="bg-white dark:bg-slate-900 w-full max-w-md p-8 rounded-[3rem] shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-300">
               <button onClick={() => setTransferModalQuiz(null)} className="absolute top-6 right-6 text-slate-400 hover:text-red-500 p-2"><X size={20} /></button>
               
@@ -5662,7 +6142,84 @@ const App: React.FC = () => {
         />
       )}
 
+      <NotificationModal 
+        isOpen={showNotificationModal} 
+        onClose={() => setShowNotificationModal(false)}
+        notifications={notifications}
+        userId={user?.uid || ''}
+        onMarkAsRead={handleMarkAsRead}
+      />
+
       {/* MONGODB CLOUD DATABASE MODAL */}
+            {pendingUploadQuiz && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[1000] flex items-center justify-center p-4 animate-in fade-in zoom-in duration-300">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-[2rem] p-6 shadow-2xl">
+            <h3 className="text-lg font-black text-slate-900 dark:text-white mb-4">Select Folder for Quiz</h3>
+            <p className="text-xs text-slate-500 mb-4">Where do you want to save "{pendingUploadQuiz.title}"?</p>
+            
+            <div className="max-h-60 overflow-y-auto space-y-2 mb-6 p-1">
+              <button
+                onClick={() => {
+                  const quizToSave = { ...pendingUploadQuiz };
+                  quizToSave.categoryId = undefined;
+                  handleFinalizeUpload(quizToSave);
+                }}
+                className="w-full text-left px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm font-bold text-slate-700 dark:text-slate-300 transition-all active:scale-95"
+              >
+                🏠 Main Library (Root)
+              </button>
+              {categories.filter(c => !c.parentId).map(folder => {
+                const subFolders = categories.filter(c => c.parentId === folder.id);
+                return (
+                  <div key={folder.id} className="space-y-1.5">
+                    <button
+                      onClick={() => {
+                        const quizToSave = { ...pendingUploadQuiz };
+                        quizToSave.categoryId = folder.id;
+                        quizToSave.subCategoryId = undefined;
+                        handleFinalizeUpload(quizToSave);
+                      }}
+                      className="w-full text-left px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 transition-all flex items-center justify-between active:scale-95"
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        <span className="text-base">{folder.icon || '📁'}</span>
+                        <span className="truncate">{folder.name}</span>
+                      </div>
+                      <span className="text-[9px] uppercase tracking-wider px-2 py-0.5 bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 rounded-full font-black">Main Folder</span>
+                    </button>
+                    {subFolders.map(sub => (
+                      <button
+                        key={sub.id}
+                        onClick={() => {
+                          const quizToSave = { ...pendingUploadQuiz };
+                          quizToSave.categoryId = folder.id;
+                          quizToSave.subCategoryId = sub.id;
+                          handleFinalizeUpload(quizToSave);
+                        }}
+                        className="w-full text-left pl-8 pr-4 py-2 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/30 border border-indigo-100 dark:border-indigo-900/30 text-xs font-bold text-indigo-700 dark:text-indigo-300 transition-all flex items-center justify-between active:scale-95"
+                      >
+                        <div className="flex items-center gap-2 truncate">
+                          <span className="text-sm">{sub.icon || '📂'}</span>
+                          <span className="truncate">↳ {sub.name}</span>
+                        </div>
+                        <span className="text-[9px] uppercase tracking-wider px-2 py-0.5 bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-300 rounded-full font-black">Sub-folder</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+            
+            <button
+              onClick={() => setPendingUploadQuiz(null)}
+              className="w-full py-3 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs uppercase tracking-wider transition-all active:scale-95"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {showMongoModal && (
         <MongoDbModal
           isOpen={showMongoModal}
@@ -5674,6 +6231,117 @@ const App: React.FC = () => {
             await fetchMongoStatus();
           }}
         />
+      )}
+
+      {/* USER PROFILE ONBOARDING MODAL */}
+      {showProfilingModal && (
+        <div className="fixed inset-0 z-[1000] bg-slate-950/85 backdrop-blur-lg flex items-center justify-center p-4 sm:p-6 animate-in fade-in duration-300" id="profiling-modal-container">
+           <div className="bg-white dark:bg-slate-900 w-full max-w-md p-8 rounded-[2.5rem] shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-300" id="profiling-modal-body">
+              <div className="text-center space-y-3 mb-6">
+                 <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center mx-auto shadow-lg shadow-blue-500/20 mb-2">
+                    <Smartphone size={28} />
+                 </div>
+                 <h4 className="text-lg font-black text-slate-900 dark:text-white uppercase tracking-tight">Setup Onboarding Profile</h4>
+                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                    Please provide your name to register your device. This creates a secure isolated namespace (Unique Device ID) to save your custom quizzes and paused sessions.
+                 </p>
+              </div>
+
+              <form onSubmit={handleProfileSubmit} className="space-y-4">
+                 <div>
+                    <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">Your Name / आपका नाम</label>
+                    <input 
+                      type="text"
+                      value={profilingName}
+                      onChange={e => setProfilingName(e.target.value)}
+                      placeholder="e.g. Rahul Sharma"
+                      className="w-full p-3.5 border rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50"
+                      required
+                      autoFocus
+                    />
+                 </div>
+
+                 <button
+                   type="submit"
+                   disabled={!profilingName.trim()}
+                   className="w-full py-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                 >
+                   <span>Create Isolated Profile</span>
+                   <Sparkles size={13} />
+                 </button>
+              </form>
+           </div>
+        </div>
+      )}
+
+      {/* ADMIN LOGIN MODAL */}
+      {showAdminLoginModal && (
+        <div className="fixed inset-0 z-[1000] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 animate-in fade-in duration-300" id="admin-login-modal-container">
+           <div className="bg-white dark:bg-slate-900 w-full max-w-md p-8 rounded-[2.5rem] shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-300" id="admin-login-modal-body">
+              <button 
+                onClick={() => {
+                  setShowAdminLoginModal(false);
+                  setAdminEmailInput('');
+                  setAdminPasswordInput('');
+                  setAdminLoginError(null);
+                }} 
+                className="absolute top-6 right-6 text-slate-400 hover:text-red-500 p-2 transition-colors"
+                id="close-admin-login-modal"
+              >
+                <X size={20} />
+              </button>
+
+              <div className="flex items-center gap-3 mb-6">
+                 <div className="p-3 bg-blue-50 dark:bg-blue-900/30 text-blue-600 rounded-2xl">
+                   <Shield size={22} />
+                 </div>
+                 <div>
+                    <h4 className="text-base font-black text-slate-900 dark:text-white uppercase tracking-tight">Admin Control Portal</h4>
+                    <p className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Sign in to manage folders & publish quizzes</p>
+                 </div>
+              </div>
+
+              {adminLoginError && (
+                <div className="p-3 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl text-red-600 dark:text-red-400 text-xs font-bold mb-4" id="admin-login-error">
+                  {adminLoginError}
+                </div>
+              )}
+
+              <form onSubmit={handleAdminLoginSubmit} className="space-y-4">
+                 <div>
+                    <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">Admin Email</label>
+                    <input 
+                      type="email"
+                      value={adminEmailInput}
+                      onChange={e => setAdminEmailInput(e.target.value)}
+                      placeholder="admin@quizflash.com"
+                      className="w-full p-3.5 border rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50"
+                      required
+                    />
+                 </div>
+
+                 <div>
+                    <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">Admin Password</label>
+                    <input 
+                      type="password"
+                      value={adminPasswordInput}
+                      onChange={e => setAdminPasswordInput(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full p-3.5 border rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50"
+                      required
+                    />
+                 </div>
+
+                 <button
+                   type="submit"
+                   className="w-full py-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                 >
+                   <span>Sign In as Admin</span>
+                   <Shield size={13} />
+                 </button>
+              </form>
+           </div>
+        </div>
       )}
 
       {/* AI AUDIT & FIX MODAL */}
@@ -5696,8 +6364,6 @@ const App: React.FC = () => {
                 ...updatedQuiz
               };
               setLibrary(updatedLib);
-              localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
-              localStorage.setItem('quizzly_library', JSON.stringify(updatedLib));
               phoneStorageService.saveItem('qf_lib_v4', updatedLib);
             } else {
               // If it's a newly audited quiz (e.g. from pasted JSON), add it to library
@@ -5706,8 +6372,6 @@ const App: React.FC = () => {
               };
               const updatedLib = [newStored, ...library];
               setLibrary(updatedLib);
-              localStorage.setItem('qf_lib_v4', JSON.stringify(updatedLib));
-              localStorage.setItem('quizzly_library', JSON.stringify(updatedLib));
               phoneStorageService.saveItem('qf_lib_v4', updatedLib);
             }
 
@@ -5730,10 +6394,12 @@ const App: React.FC = () => {
           }}
           quiz={translateTargetQuiz}
           isDarkMode={isDarkMode}
-          onQuizTranslated={(updatedQuiz) => {
+          onQuizTranslated={(updatedQuiz, isComplete = true) => {
             handleUpdateQuiz(updatedQuiz);
-            setSuccessMessage(`✓ AI Translation complete! "${updatedQuiz.title}" is now bilingual.`);
-            setTimeout(() => setSuccessMessage(null), 4000);
+            if (isComplete) {
+              setSuccessMessage(`✓ AI Translation complete! "${updatedQuiz.title}" is now bilingual.`);
+              setTimeout(() => setSuccessMessage(null), 4000);
+            }
           }}
         />
       )}
@@ -5748,26 +6414,82 @@ const App: React.FC = () => {
             setExplainModalUserSelected(null);
           }}
           question={explainModalQuestion}
+          quizId={quiz?.id}
+          quizTitle={quiz?.title}
           userSelectedOption={explainModalUserSelected}
+          isDarkMode={isDarkMode}
+          onAutoSaveExplanation={(exp, qId) => {
+            handleAutoSaveExplanation(exp, qId);
+          }}
+        />
+      )}
+
+      {/* FLASHCARD SWIPE REVISION MODAL */}
+      {showFlashcardModal && (
+        <FlashcardModal
+          isOpen={showFlashcardModal}
+          onClose={() => setShowFlashcardModal(false)}
+          title={flashcardTitle}
+          subtitle={flashcardSubtitle}
+          questions={flashcardDeck}
+          savedIds={new Set(bookmarks.filter(b => b?.question?.id).map(b => b.question.id))}
+          onBookmark={handleBookmark}
+          onAiExplain={(q) => {
+            setExplainModalQuestion(q);
+            setExplainModalUserSelected(null);
+            setShowAiExplainModal(true);
+          }}
           isDarkMode={isDarkMode}
         />
       )}
 
+      {showPptModal && pptExportQuiz && (
+        <PptExportModal
+          isOpen={showPptModal}
+          onClose={() => {
+            setShowPptModal(false);
+            setPptExportQuiz(null);
+          }}
+          quiz={pptExportQuiz}
+          isDarkMode={isDarkMode}
+        />
+      )}
+
+      {showPresentationStudio && (
+        <AiPresentationStudioModal
+          isOpen={showPresentationStudio}
+          onClose={() => {
+            setShowPresentationStudio(false);
+            setPresentationStudioQuiz(null);
+          }}
+          isDarkMode={isDarkMode}
+          library={library}
+          initialTab={presentationStudioInitialTab}
+          initialQuiz={presentationStudioQuiz}
+          onSaveQuizToLibrary={async (newQuiz) => {
+            await saveToLibrary(newQuiz, true);
+          }}
+        />
+      )}
+
       {appState === 'IDLE' && (
-        <nav className={`lg:hidden fixed bottom-4 left-1/2 -translate-x-1/2 backdrop-blur-xl border px-3 py-2.5 sm:py-3 rounded-3xl shadow-2xl shadow-blue-500/15 flex items-center gap-1.5 sm:gap-2 z-[90] ${isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white/95 border-slate-200'}`}>
-           <TabButton active={tab === 'HOME'} onClick={() => navigateTo('HOME')} icon={<Home />} label="Home" isDarkMode={isDarkMode} />
-           <TabButton active={tab === 'AI_PROMPT'} onClick={() => navigateTo('AI_PROMPT')} icon={<Sparkles />} label="Forge" isDarkMode={isDarkMode} />
-           <TabButton active={tab === 'LIBRARY'} onClick={() => navigateTo('LIBRARY')} icon={<LayoutGrid />} label="Library" isDarkMode={isDarkMode} />
-           <TabButton active={tab === 'SAVED'} onClick={() => navigateTo('SAVED')} icon={<Bookmark />} label="Vault" isDarkMode={isDarkMode} />
-           <TabButton active={tab === 'LEADERBOARD'} onClick={() => navigateTo('LEADERBOARD')} icon={<Trophy />} label="Rank" isDarkMode={isDarkMode} />
-           {isAdmin && (
-             <TabButton active={tab === 'ADMIN'} onClick={() => navigateTo('ADMIN')} icon={<Shield />} label="Admin" isDarkMode={isDarkMode} />
-           )}
+        <nav 
+          aria-label="Mobile Navigation Dock"
+          className={`lg:hidden fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 backdrop-blur-2xl border px-1.5 sm:px-2 py-1 rounded-2xl sm:rounded-3xl shadow-2xl flex items-center justify-around gap-0.5 sm:gap-1 z-[90] w-[calc(100vw-1.5rem)] max-w-md ${isDarkMode ? 'bg-slate-950/95 border-slate-800/90 text-zinc-100 shadow-black/80' : 'bg-white/95 border-slate-200/90 text-slate-800 shadow-slate-300/40'}`}
+        >
+          <TabButton active={tab === 'HOME'} onClick={() => navigateTo('HOME')} icon={<Home />} label="Home" isDarkMode={isDarkMode} />
+          <TabButton active={tab === 'AI_PROMPT'} onClick={() => navigateTo('AI_PROMPT')} icon={<Sparkles />} label="Forge" isDarkMode={isDarkMode} />
+          <TabButton active={tab === 'LIBRARY'} onClick={() => navigateTo('LIBRARY')} icon={<LayoutGrid />} label="Library" isDarkMode={isDarkMode} />
+          <TabButton active={tab === 'SAVED'} onClick={() => navigateTo('SAVED')} icon={<Bookmark />} label="Vault" isDarkMode={isDarkMode} />
+          <TabButton active={tab === 'LEADERBOARD'} onClick={() => navigateTo('LEADERBOARD')} icon={<Trophy />} label="Rank" isDarkMode={isDarkMode} />
+          {isAdmin && (
+            <TabButton active={tab === 'ADMIN'} onClick={() => navigateTo('ADMIN')} icon={<Shield />} label="Admin" isDarkMode={isDarkMode} />
+          )}
         </nav>
       )}
 
       {showCreateFolderModal && (
-        <div className="fixed inset-0 z-[200] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-6 animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[1000] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-6 animate-in fade-in duration-300">
            <div className="bg-white dark:bg-slate-900 w-full max-w-md p-8 rounded-[3rem] shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-300">
               <button 
                 onClick={() => {
@@ -5860,7 +6582,7 @@ const App: React.FC = () => {
 
       {/* BULK MOVE TO FOLDER MODAL */}
       {showBulkMoveModal && (
-        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[1000] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
            <div className="bg-white dark:bg-slate-900 w-full max-w-md p-6 sm:p-7 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200">
               <button 
                 onClick={() => setShowBulkMoveModal(false)} 
@@ -5944,7 +6666,7 @@ const App: React.FC = () => {
 
       {/* POSITION REORDERING MODAL */}
       {positionTargetQuiz && (
-        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[1000] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
            <div className="bg-white dark:bg-slate-900 w-full max-w-sm p-6 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200">
               <button 
                 onClick={() => setPositionTargetQuiz(null)} 
@@ -6043,7 +6765,7 @@ const App: React.FC = () => {
       )}
       {/* RENAME / EDIT FOLDER MODAL */}
       {folderToEdit && (
-        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[1000] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
           <div className="bg-white dark:bg-slate-900 w-full max-w-md p-6 sm:p-7 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200">
             <button 
               onClick={() => setFolderToEdit(null)} 
@@ -6115,7 +6837,7 @@ const App: React.FC = () => {
 
       {/* DELETE FOLDER CONFIRMATION MODAL */}
       {folderToDelete && (
-        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[1000] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
           <div className="bg-white dark:bg-slate-900 w-full max-w-sm p-6 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200">
             <button 
               onClick={() => setFolderToDelete(null)} 
@@ -6160,7 +6882,7 @@ const App: React.FC = () => {
 
       {/* ADD QUIZZES TO FOLDER MODAL */}
       {showAddQuizzesToFolderModal && (
-        <div className="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[1000] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
           <div className="bg-white dark:bg-slate-900 w-full max-w-lg p-6 sm:p-7 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 relative animate-in zoom-in-95 duration-200 flex flex-col max-h-[85vh]">
             <button 
               onClick={() => {
@@ -6215,7 +6937,7 @@ const App: React.FC = () => {
                   const isAlreadyIn = q.categoryId === selectedCategoryFilter;
                   const isChecked = selectedQuizIdsToAdd.includes(q.id);
 
-                  return (
+  return (
                     <div
                       key={q.id}
                       onClick={() => {
@@ -6241,10 +6963,10 @@ const App: React.FC = () => {
                         </div>
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-slate-800 dark:text-white truncate">
-                            {q.quiz?.title || 'Untitled Quiz'}
+                            {q.title || 'Untitled Quiz'}
                           </p>
-                          <p className="text-[9.5px] text-slate-400 font-medium">
-                            {q.quiz?.questions?.length || 0} Questions {isAlreadyIn ? '• Currently in this folder' : ''}
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">
+                            {q.questions?.length || 0} Questions {isAlreadyIn ? '• Currently in this folder' : ''}
                           </p>
                         </div>
                       </div>
@@ -6280,9 +7002,25 @@ const App: React.FC = () => {
 };
 
 const TabButton = ({ active, onClick, icon, label, isDarkMode }: any) => (
-  <button onClick={onClick} className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all whitespace-nowrap active:scale-95 ${active ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30 ring-2 ring-blue-400/20' : isDarkMode ? 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'}`}>
-    {React.cloneElement(icon, { size: 18, fill: active ? "currentColor" : "none" })}
-    <span className={`${active ? 'inline' : 'hidden md:inline'}`}>{label}</span>
+  <button 
+    onClick={onClick} 
+    className={`flex flex-col items-center justify-center py-1.5 px-2 sm:px-2.5 rounded-xl sm:rounded-2xl transition-all relative shrink-0 flex-1 max-w-[72px] active:scale-90 cursor-pointer ${
+      active 
+        ? 'text-blue-600 dark:text-blue-400 font-black' 
+        : isDarkMode 
+          ? 'text-slate-400 hover:text-slate-200' 
+          : 'text-slate-500 hover:text-slate-900'
+    }`}
+  >
+    <div className={`p-1 rounded-xl transition-transform ${active ? 'bg-blue-600/15 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 scale-110 shadow-xs' : 'text-current'}`}>
+      {React.cloneElement(icon, { size: 17, strokeWidth: active ? 2.5 : 2, fill: active ? "currentColor" : "none" })}
+    </div>
+    <span className={`text-[9px] uppercase tracking-wider font-extrabold mt-0.5 leading-none transition-colors ${active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'}`}>
+      {label}
+    </span>
+    {active && (
+      <div className="absolute -bottom-1 w-3.5 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400 shadow-sm" />
+    )}
   </button>
 );
 
